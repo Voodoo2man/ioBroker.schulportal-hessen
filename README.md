@@ -54,19 +54,13 @@ The adapter does not send or edit portal content. Retrieving a conversation **ma
 	Placeholder for the next version (at the beginning of the line):
 	### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 0.2.1 (2026-11-29)
 
 - (Voodoo2man) Kept today's and tomorrow's substitutions in their relative channels without duplicate date-named channels.
 
 ### 0.2.0 (2026-11-26)
 
 - (Voodoo2man) Added earliest lesson start and latest lesson end states to timetable day channels.
-
-### 0.1.1 (2026-11-24)
-
-- (Voodoo2man) Archived older release notes and raised the Dependabot limit to 15 open pull requests per ecosystem.
-- (Voodoo2man) Enabled recommended workflow concurrency to cancel superseded runs.
-- (Voodoo2man) Enabled auto-merging only for direct npm patch updates after successful CI; branch protection and rulesets remain unchanged.
 
 ## License
 

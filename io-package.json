@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "schulportal-hessen",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "news": {
+      "0.2.1": {
+        "en": "Kept today's and tomorrow's substitutions in their relative channels without duplicate date-named channels.",
+        "de": "Ordnete die Vertretungen für heute und morgen den Kanälen today und tomorrow zu und vermied zusätzliche Datums-Kanäle.",
+        "ru": "Сохранил сегодняшние и завтрашние замены в соответствующих каналах без дублирования каналов с датами.",
+        "pt": "Manteve as substituições de hoje e de amanhã em seus canais relativos sem duplicar canais com data.",
+        "nl": "Ik heb de vervangingen van vandaag en morgen in hun respectievelijke kanalen bewaard, zonder dubbele kanalen met een datumnaam.",
+        "fr": "A conservé les substitutions d'aujourd'hui et de demain sur leurs chaînes respectives, sans double date.",
+        "it": "Ha mantenuto le sostituzioni di oggi e di domani nei canali relativi senza doppi canali con data.",
+        "es": "Mantuvo las sustituciones de hoy y mañana en sus canales relativos sin duplicar los canales con fecha.",
+        "pl": "Zachowały dzisiejsze i jutrzejsze zamienniki w swoich kanałach względnych bez zduplikowanych kanałów o nazwie daty.",
+        "uk": "Зберігали сьогоднішні та завтрашні заміни у своїх відносних каналах без дублікатів каналів з назвами дати.",
+        "zh-cn": "将今天和明天的替换内容保留在其相关频道中，没有重复的日期命名频道。"
+      },
       "0.2.0": {
         "en": "Added earliest lesson start and latest lesson end states to timetable day channels.",
         "de": "Die Datenpunkte schoolStart und schoolEnd wurden in den Stundenplan-Tageskanälen ergänzt.",
