@@ -109,6 +109,17 @@ function getSubstitutionDayChannelName(path: string): string {
 			: path;
 }
 
+function isStringOrTranslated(value: unknown): value is ioBroker.StringOrTranslated {
+	if (typeof value === 'string') {
+		return true;
+	}
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		return false;
+	}
+	const translated = value as Record<string, unknown>;
+	return typeof translated.en === 'string' && Object.values(translated).every(item => typeof item === 'string');
+}
+
 function groupDailySubstitutionRows(
 	records: readonly PortalRecord[],
 	window: SubstitutionDayWindow,
@@ -121,11 +132,9 @@ function groupDailySubstitutionRows(
 		if (!date) {
 			continue;
 		}
-		const channels = new Set([date, getSubstitutionDayChannel(date, window)]);
-		for (const channel of channels) {
-			if (!groups.has(channel)) {
-				groups.set(channel, []);
-			}
+		const channel = getSubstitutionDayChannel(date, window);
+		if (!groups.has(channel)) {
+			groups.set(channel, []);
 		}
 		const columns = record.format === 'json' ? record.fields.columns : undefined;
 		if (!Array.isArray(columns)) {
@@ -153,9 +162,7 @@ function groupDailySubstitutionRows(
 				row[header] = pair.value;
 			}
 		}
-		for (const channel of channels) {
-			groups.get(channel)?.push(row);
-		}
+		groups.get(channel)?.push(row);
 	}
 	return groups;
 }
@@ -506,14 +513,45 @@ interface RecordFieldDescriptor {
 	role: string;
 }
 
+interface PreservedRecordFieldMetadata {
+	name?: ioBroker.StringOrTranslated;
+	custom?: ioBroker.StateCommon['custom'];
+	customSourceId?: string;
+}
+
+interface PendingRecordMetadata {
+	name?: ioBroker.StringOrTranslated;
+	fields: Map<string, PreservedRecordFieldMetadata>;
+	appliedPath?: string;
+}
+
+function serializePendingRecordMetadata(metadata: ReadonlyMap<string, PendingRecordMetadata>): string {
+	return JSON.stringify(
+		Object.fromEntries(
+			[...metadata].map(([sourceId, recordMetadata]) => [
+				sourceId,
+				{
+					...(recordMetadata.name === undefined ? {} : { name: recordMetadata.name }),
+					...(recordMetadata.appliedPath === undefined ? {} : { appliedPath: recordMetadata.appliedPath }),
+					fields: Object.fromEntries(recordMetadata.fields),
+				},
+			]),
+		),
+	);
+}
+
 const SAFE_READABLE_PATH_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SAFE_READABLE_RECORD_PATH_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$/;
 
-function getSubstitutionRecordPaths(records: readonly PortalRecord[]): Map<string, string> {
+function getSubstitutionRecordPaths(
+	records: readonly PortalRecord[],
+	window: SubstitutionDayWindow,
+): Map<string, string> {
 	const entriesByChannel = new Map<string, { sourceId: string; displayName: string }[]>();
 	for (const record of records) {
 		const sourceId = toSafeDynamicRecordId(record.id);
-		const parentChannel = getSubstitutionRecordDate(record) ?? 'undated';
+		const date = getSubstitutionRecordDate(record);
+		const parentChannel = date ? getSubstitutionDayChannel(date, window) : 'undated';
 		const entries = entriesByChannel.get(parentChannel) ?? [];
 		entries.push({ sourceId, displayName: 'portal-record' });
 		entriesByChannel.set(parentChannel, entries);
@@ -526,6 +564,26 @@ function getSubstitutionRecordPaths(records: readonly PortalRecord[]): Map<strin
 		}
 	}
 	return paths;
+}
+
+function getCurrentSubstitutionRecordPath(paths: readonly string[], record: PortalRecord): string | undefined {
+	if (
+		paths.some((path, index) => {
+			const previousPath = paths[index - 1];
+			return previousPath !== undefined && path < previousPath;
+		})
+	) {
+		return paths[0];
+	}
+	const relativePath = paths.find(path => {
+		const root = path.split('.')[0];
+		return root === 'undated' || isSubstitutionDayAlias(root);
+	});
+	if (relativePath) {
+		return relativePath;
+	}
+	const date = getSubstitutionRecordDate(record);
+	return (date ? paths.find(path => path.startsWith(`${date}.`)) : undefined) ?? paths[0];
 }
 
 function allocateSegmentsWithReservations(
@@ -1844,7 +1902,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 								typeof path === 'string' && SAFE_READABLE_RECORD_PATH_PATTERN.test(path),
 						),
 					),
-				].sort();
+				];
 				if (validPaths.length > 0) {
 					paths.set(sourceId, validPaths);
 				}
@@ -1859,7 +1917,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		const value = Object.fromEntries(
 			[...mapping]
 				.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-				.map(([sourceId, paths]) => [sourceId, [...new Set(paths)].sort()]),
+				.map(([sourceId, paths]) => [sourceId, [...new Set(paths)]]),
 		);
 		await this.setAckState(`${base}.recordPaths`, JSON.stringify(value));
 	}
@@ -2440,6 +2498,9 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		legacyObjectIds: readonly string[] = [],
 		compact = false,
 		resource?: PortalResourceKind,
+		pathReassigned = false,
+		preferredLegacyName?: ioBroker.StringOrTranslated,
+		preferredFieldMetadata?: ReadonlyMap<string, PreservedRecordFieldMetadata>,
 	): Promise<boolean> {
 		const channelId = `${base}.${recordSegment}`;
 		const displayName = getReadableRecordName(record);
@@ -2448,8 +2509,8 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				? displayName.replace(/^Personal timetable — /u, '')
 				: displayName;
 		const existing = await this.getObjectAsync(channelId);
-		let objectName = generatedDisplayName;
-		if (!existing) {
+		let objectName = preferredLegacyName ?? generatedDisplayName;
+		if (preferredLegacyName === undefined && (!existing || pathReassigned)) {
 			for (const legacyObjectId of legacyObjectIds) {
 				if (legacyObjectId === channelId) {
 					continue;
@@ -2467,7 +2528,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 					Array.isArray(legacyObject?.native?.portalRecordFieldIds);
 				const legacyName = isReservedFixedObject && !hasRecordMetadata ? undefined : legacyObject?.common?.name;
 				if (
-					typeof legacyName === 'string' &&
+					isStringOrTranslated(legacyName) &&
 					legacyName !== legacyObject?.native?.portalRecordDisplayName &&
 					legacyName !== `Record ${record.id}`
 				) {
@@ -2485,19 +2546,15 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		}
 		const existingName = existing?.common?.name;
 		const nameUpdate = existing
-			? (getGeneratedObjectNameUpdate(
-					existingName,
-					existing.native?.portalRecordDisplayName,
-					generatedDisplayName,
-				) ?? (existingName === `Record ${record.id}` ? generatedDisplayName : null))
+			? pathReassigned
+				? (preferredLegacyName ?? objectName)
+				: (getGeneratedObjectNameUpdate(
+						existingName,
+						existing.native?.portalRecordDisplayName,
+						generatedDisplayName,
+					) ?? (existingName === `Record ${record.id}` ? generatedDisplayName : null))
 			: null;
-		const hasValidName =
-			typeof existingName === 'string' ||
-			(typeof existingName === 'object' &&
-				existingName !== null &&
-				!Array.isArray(existingName) &&
-				typeof existingName.en === 'string' &&
-				Object.values(existingName).every(value => typeof value === 'string'));
+		const hasValidName = isStringOrTranslated(existingName);
 		await this.extendObjectAsync(channelId, {
 			type: 'channel',
 			common: { name: nameUpdate ?? (hasValidName ? existingName : objectName) },
@@ -2534,7 +2591,13 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				previousId && previousFieldIds.includes(previousId) && !currentFieldIds.includes(previousId)
 					? `${channelId}.${previousId}`
 					: undefined;
-			await this.commitRecordFieldState(`${channelId}.${descriptor.id}`, descriptor, legacyId);
+			await this.commitRecordFieldState(
+				`${channelId}.${descriptor.id}`,
+				descriptor,
+				legacyId,
+				preferredFieldMetadata?.get(descriptor.id),
+				pathReassigned,
+			);
 		}
 		const failedFieldDeletions: string[] = [];
 		for (const fieldId of previousFieldIds) {
@@ -2561,16 +2624,22 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		id: string,
 		descriptor: RecordFieldDescriptor,
 		legacyId?: string,
+		preferredMetadata?: PreservedRecordFieldMetadata,
+		pathReassigned = false,
 	): Promise<void> {
 		const existing = await this.getObjectAsync(id);
 		if (!existing) {
 			const legacy = legacyId ? await this.getObjectAsync(legacyId) : undefined;
 			const previousName = legacy?.type === 'state' ? legacy.common.name : undefined;
 			const previousGeneratedName = legacy?.native?.portalRecordFieldDisplayName;
+			const custom = legacy?.type === 'state' ? legacy.common.custom : undefined;
+			const legacyCustom =
+				typeof custom === 'object' && custom !== null && !Array.isArray(custom) ? custom : undefined;
 			const name =
-				previousName && typeof previousGeneratedName === 'string' && previousName !== previousGeneratedName
+				preferredMetadata?.name ??
+				(isStringOrTranslated(previousName) && previousName !== previousGeneratedName
 					? previousName
-					: descriptor.name;
+					: descriptor.name);
 			await this.setObjectNotExistsAsync(id, {
 				type: 'state',
 				common: {
@@ -2579,25 +2648,52 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 					role: descriptor.role,
 					read: true,
 					write: false,
+					...(preferredMetadata?.custom === undefined && legacyCustom === undefined
+						? {}
+						: { custom: preferredMetadata?.custom ?? legacyCustom }),
 				},
 				native: { portalRecordFieldDisplayName: descriptor.name },
 			});
 		} else {
-			const nameUpdate = getGeneratedObjectNameUpdate(
+			const generatedNameUpdate = getGeneratedObjectNameUpdate(
 				existing.common.name,
 				existing.native?.portalRecordFieldDisplayName,
 				descriptor.name,
 			);
-			await this.extendObjectAsync(id, {
-				common: {
-					...(nameUpdate ? { name: nameUpdate } : {}),
-					type: descriptor.type,
-					role: descriptor.role,
-					read: true,
-					write: false,
-				},
-				native: { portalRecordFieldDisplayName: descriptor.name },
-			});
+			const nameUpdate = pathReassigned
+				? (preferredMetadata?.name ?? descriptor.name)
+				: (preferredMetadata?.name ?? generatedNameUpdate);
+			if (pathReassigned && existing.type === 'state') {
+				const common = { ...existing.common, name: nameUpdate } as ioBroker.StateCommon;
+				delete common.custom;
+				if (preferredMetadata?.custom !== undefined) {
+					common.custom = preferredMetadata.custom;
+				}
+				await this.setObjectAsync(id, {
+					...existing,
+					type: 'state',
+					common: {
+						...common,
+						type: descriptor.type,
+						role: descriptor.role,
+						read: true,
+						write: false,
+					},
+					native: { ...existing.native, portalRecordFieldDisplayName: descriptor.name },
+				});
+			} else {
+				await this.extendObjectAsync(id, {
+					common: {
+						...(nameUpdate ? { name: nameUpdate } : {}),
+						...(preferredMetadata?.custom === undefined ? {} : { custom: preferredMetadata.custom }),
+						type: descriptor.type,
+						role: descriptor.role,
+						read: true,
+						write: false,
+					},
+					native: { portalRecordFieldDisplayName: descriptor.name },
+				});
+			}
 		}
 		await this.setAckState(id, descriptor.value);
 	}
@@ -2712,6 +2808,12 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		const manifestId = `${base}.recordIds`;
 		const previousIds = await this.readRecordManifest(manifestId);
 		const previousPaths = await this.readRecordPathMapping(base);
+		const previousPathOwners = new Map<string, string>();
+		for (const [sourceId, paths] of previousPaths) {
+			for (const path of paths) {
+				previousPathOwners.set(path.toLowerCase(), sourceId);
+			}
+		}
 		const pathEntries = records.map(record => ({
 			sourceId: toSafeDynamicRecordId(record.id),
 			displayName: getReadableRecordPathName(resource, record),
@@ -2725,6 +2827,213 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			return false;
 		}
 		const dailyGroups = substitutionWindow ? groupDailySubstitutionRows(records, substitutionWindow) : undefined;
+		const substitutionRecordPaths =
+			dailyGroups && substitutionWindow ? getSubstitutionRecordPaths(records, substitutionWindow) : undefined;
+		const currentPreviousPaths = new Map<string, string>();
+		const reassignedSourceIds = new Set<string>();
+		if (dailyGroups && substitutionRecordPaths) {
+			for (const record of records) {
+				const sourceId = toSafeDynamicRecordId(record.id);
+				const activePath = getCurrentSubstitutionRecordPath(previousPaths.get(sourceId) ?? [], record);
+				if (activePath) {
+					currentPreviousPaths.set(sourceId, activePath);
+				}
+				const recordPath = substitutionRecordPaths.get(sourceId);
+				const previousOwner = recordPath ? previousPathOwners.get(recordPath.toLowerCase()) : undefined;
+				if (
+					(recordPath !== undefined && activePath !== undefined && recordPath !== activePath) ||
+					(previousOwner !== undefined && previousOwner !== sourceId)
+				) {
+					reassignedSourceIds.add(sourceId);
+				}
+			}
+		}
+		const previousCustomNames = new Map<string, ioBroker.StringOrTranslated>();
+		if (dailyGroups) {
+			for (const record of records) {
+				const sourceId = toSafeDynamicRecordId(record.id);
+				const activePath = currentPreviousPaths.get(sourceId);
+				if (!reassignedSourceIds.has(sourceId) || !activePath) {
+					continue;
+				}
+				const previousObject = await this.getObjectAsync(`${base}.${activePath}`);
+				const previousName = previousObject?.common?.name;
+				if (
+					isStringOrTranslated(previousName) &&
+					previousName !== previousObject?.native?.portalRecordDisplayName &&
+					previousName !== `Record ${record.id}`
+				) {
+					previousCustomNames.set(sourceId, previousName);
+				}
+			}
+		}
+		const previousFieldMetadata = new Map<string, Map<string, PreservedRecordFieldMetadata>>();
+		if (dailyGroups) {
+			for (const record of records) {
+				const sourceId = toSafeDynamicRecordId(record.id);
+				const activePath = currentPreviousPaths.get(sourceId);
+				if (!reassignedSourceIds.has(sourceId) || !activePath) {
+					continue;
+				}
+				const priorPaths = [activePath];
+				const fields = new Map<string, PreservedRecordFieldMetadata>();
+				for (const descriptor of getRecordFieldDescriptors(record, resource)) {
+					const fieldIds = [
+						...new Set([descriptor.id, descriptor.previousId].filter((id): id is string => !!id)),
+					];
+					let customName: ioBroker.StringOrTranslated | undefined;
+					let customSettings: ioBroker.StateCommon['custom'];
+					let customSourceId: string | undefined;
+					for (const path of priorPaths) {
+						for (const fieldId of fieldIds) {
+							const previousId = `${base}.${path}.${fieldId}`;
+							const previousField = await this.getObjectAsync(previousId);
+							if (previousField?.type !== 'state') {
+								continue;
+							}
+							const previousName = previousField.common.name;
+							const generatedName = previousField.native?.portalRecordFieldDisplayName;
+							if (
+								customName === undefined &&
+								isStringOrTranslated(previousName) &&
+								previousName !== (typeof generatedName === 'string' ? generatedName : descriptor.name)
+							) {
+								customName = previousName;
+							}
+							const custom = previousField.common.custom;
+							if (
+								customSettings === undefined &&
+								typeof custom === 'object' &&
+								custom !== null &&
+								!Array.isArray(custom)
+							) {
+								customSettings = custom;
+								customSourceId = previousId;
+							}
+						}
+					}
+					if (customName !== undefined || customSettings !== undefined) {
+						fields.set(descriptor.id, {
+							...(customName === undefined ? {} : { name: customName }),
+							...(customSettings === undefined ? {} : { custom: customSettings, customSourceId }),
+						});
+					}
+				}
+				if (fields.size > 0) {
+					previousFieldMetadata.set(sourceId, fields);
+				}
+			}
+		}
+		const pendingFieldMetadataId = `${base}.pendingRecordFieldMetadata`;
+		const pendingRecordMetadata = dailyGroups
+			? await this.readPendingRecordFieldMetadata(pendingFieldMetadataId, base)
+			: new Map<string, PendingRecordMetadata>();
+		if (dailyGroups) {
+			for (const record of records) {
+				const sourceId = toSafeDynamicRecordId(record.id);
+				const targetPath = substitutionRecordPaths?.get(sourceId);
+				const pending = pendingRecordMetadata.get(sourceId);
+				if (!targetPath || pending?.appliedPath !== targetPath) {
+					continue;
+				}
+				const targetId = `${base}.${targetPath}`;
+				const targetChannel = await this.getObjectAsync(targetId);
+				const generatedName = getReadableRecordName(record);
+				if (
+					targetChannel?.type !== 'channel' ||
+					targetChannel.native?.portalRecordDisplayName !== generatedName
+				) {
+					continue;
+				}
+				const targetName = targetChannel.common.name;
+				if (isStringOrTranslated(targetName)) {
+					if (targetName !== generatedName && targetName !== `Record ${record.id}`) {
+						pending.name = targetName;
+					} else {
+						delete pending.name;
+						previousCustomNames.delete(sourceId);
+					}
+				}
+				for (const descriptor of getRecordFieldDescriptors(record, resource)) {
+					const fieldId = `${targetId}.${descriptor.id}`;
+					const field = await this.getObjectAsync(fieldId);
+					if (field?.type !== 'state' || field.native?.portalRecordFieldDisplayName !== descriptor.name) {
+						continue;
+					}
+					const metadata = pending.fields.get(descriptor.id) ?? {};
+					const fieldName = field.common.name;
+					if (isStringOrTranslated(fieldName) && fieldName !== descriptor.name) {
+						metadata.name = fieldName;
+					} else {
+						delete metadata.name;
+					}
+					const custom = field.common.custom;
+					if (typeof custom === 'object' && custom !== null && !Array.isArray(custom)) {
+						metadata.custom = custom;
+					} else {
+						delete metadata.custom;
+						delete metadata.customSourceId;
+					}
+					if (metadata.name !== undefined || metadata.custom !== undefined) {
+						pending.fields.set(descriptor.id, metadata);
+					} else {
+						pending.fields.delete(descriptor.id);
+					}
+				}
+				if (pending.fields.size > 0) {
+					previousFieldMetadata.set(sourceId, new Map(pending.fields));
+				} else {
+					previousFieldMetadata.delete(sourceId);
+				}
+			}
+			for (const [sourceId, metadata] of pendingRecordMetadata) {
+				if (metadata.name !== undefined) {
+					previousCustomNames.set(sourceId, metadata.name);
+				}
+				const fields = previousFieldMetadata.get(sourceId) ?? new Map<string, PreservedRecordFieldMetadata>();
+				for (const [fieldId, fieldMetadata] of metadata.fields) {
+					fields.set(fieldId, fieldMetadata);
+				}
+				if (fields.size > 0) {
+					previousFieldMetadata.set(sourceId, fields);
+				}
+			}
+			const metadataSourceIds = new Set([...previousFieldMetadata.keys(), ...previousCustomNames.keys()]);
+			for (const sourceId of metadataSourceIds) {
+				const fields = previousFieldMetadata.get(sourceId) ?? new Map<string, PreservedRecordFieldMetadata>();
+				const channelName = previousCustomNames.get(sourceId);
+				const pending = pendingRecordMetadata.get(sourceId);
+				if (pending) {
+					pending.name ??= channelName;
+					for (const [fieldId, metadata] of fields) {
+						if (!pending.fields.has(fieldId)) {
+							pending.fields.set(fieldId, metadata);
+						}
+					}
+					for (const [fieldId, metadata] of pending.fields) {
+						fields.set(fieldId, metadata);
+					}
+					if (pending.name !== undefined) {
+						previousCustomNames.set(sourceId, pending.name);
+					}
+				} else {
+					pendingRecordMetadata.set(sourceId, {
+						...(channelName === undefined ? {} : { name: channelName }),
+						fields: new Map(fields),
+					});
+				}
+			}
+			if (pendingRecordMetadata.size > 0) {
+				await this.ensureState(
+					pendingFieldMetadataId,
+					'Pending record metadata migration (JSON)',
+					'string',
+					'json',
+					'{}',
+				);
+				await this.setAckState(pendingFieldMetadataId, serializePendingRecordMetadata(pendingRecordMetadata));
+			}
+		}
 		const previousDailyDates = dailyGroups ? await this.readDailySubstitutionDates(`${base}.dailyJsonDates`) : [];
 		const reservedDailyDates = new Set([...previousDailyDates, ...(dailyGroups?.keys() ?? [])]);
 		const fixedResourcePaths = new Set(getFixedResourceChildPaths(resource, base));
@@ -2776,15 +3085,12 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				}
 			}
 		}
-		const currentPaths = substitutionWindow
-			? getSubstitutionRecordPaths(records)
-			: allocateSegmentsWithReservations(
-					pathEntries.filter(({ sourceId }) => !retainedPaths.has(sourceId)),
-					[
-						...pathReservations,
-						...[...retainedPaths].map(([ownerId, path]) => ({ ownerId, path, fixed: true })),
-					],
-				);
+		const currentPaths =
+			substitutionRecordPaths ??
+			allocateSegmentsWithReservations(
+				pathEntries.filter(({ sourceId }) => !retainedPaths.has(sourceId)),
+				[...pathReservations, ...[...retainedPaths].map(([ownerId, path]) => ({ ownerId, path, fixed: true }))],
+			);
 		for (const [sourceId, path] of retainedPaths) {
 			currentPaths.set(sourceId, path);
 		}
@@ -2818,21 +3124,60 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			const legacyObjectIds = [
 				`${base}.${sourceId}`,
 				...(previousPaths.get(sourceId) ?? [])
-					.filter(path => !dailyGroups || !currentSegments.has(path.toLowerCase()))
+					.filter(
+						path =>
+							!dailyGroups ||
+							!currentSegments.has(path.toLowerCase()) ||
+							previousPathOwners.get(path.toLowerCase()) === sourceId,
+					)
 					.map(path => `${base}.${path}`),
 				`${base}.records.${sourceId}`,
 			];
-			cleanupPending =
-				(await this.commitRecordChannel(
-					base,
-					record,
-					recordPath,
-					[...new Set(legacyObjectIds)],
-					isCompactRecordResource(resource),
-					resource,
-				)) || cleanupPending;
+			const pathReassigned = dailyGroups !== undefined && reassignedSourceIds.has(sourceId);
+			const recordCleanupPending = await this.commitRecordChannel(
+				base,
+				record,
+				recordPath,
+				[...new Set(legacyObjectIds)],
+				isCompactRecordResource(resource),
+				resource,
+				pathReassigned,
+				previousCustomNames.get(sourceId),
+				previousFieldMetadata.get(sourceId),
+			);
+			cleanupPending = recordCleanupPending || cleanupPending;
+			const pendingMetadata = pendingRecordMetadata.get(sourceId);
+			if (dailyGroups && pendingMetadata) {
+				pendingMetadata.appliedPath = recordPath;
+				await this.setAckState(pendingFieldMetadataId, serializePendingRecordMetadata(pendingRecordMetadata));
+			}
 		}
 		if (dailyGroups) {
+			for (const fields of previousFieldMetadata.values()) {
+				for (const metadata of fields.values()) {
+					if (!metadata.customSourceId || metadata.custom === undefined) {
+						continue;
+					}
+					const relativeId = metadata.customSourceId.slice(base.length + 1);
+					const sourcePath = relativeId.slice(0, relativeId.lastIndexOf('.'));
+					if (currentSegments.has(sourcePath.toLowerCase())) {
+						continue;
+					}
+					try {
+						const previousField = await this.getObjectAsync(metadata.customSourceId);
+						if (
+							previousField?.type === 'state' &&
+							JSON.stringify(previousField.common.custom) === JSON.stringify(metadata.custom)
+						) {
+							const common = { ...previousField.common };
+							delete common.custom;
+							await this.setObjectAsync(metadata.customSourceId, { ...previousField, common });
+						}
+					} catch {
+						cleanupPending = true;
+					}
+				}
+			}
 			cleanupPending =
 				(await this.commitDailySubstitutionJson(base, dailyGroups, previousDailyDates)) || cleanupPending;
 		}
@@ -2912,6 +3257,12 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			manifestId,
 			JSON.stringify([...new Set([...plan.currentIds, ...staleIdsPendingCleanup])].sort()),
 		);
+		if (dailyGroups && pendingRecordMetadata.size > 0) {
+			for (const sourceId of plan.currentIds) {
+				pendingRecordMetadata.delete(sourceId);
+			}
+			await this.setAckState(pendingFieldMetadataId, serializePendingRecordMetadata(pendingRecordMetadata));
+		}
 		return cleanupPending;
 	}
 
@@ -2942,6 +3293,83 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		}
 		await this.setAckState(manifestId, JSON.stringify([...currentDates, ...failedDeletions].sort()));
 		return failedDeletions.length > 0;
+	}
+
+	private async readPendingRecordFieldMetadata(
+		id: string,
+		base: string,
+	): Promise<Map<string, PendingRecordMetadata>> {
+		const state = await this.getStateAsync(id);
+		if (typeof state?.val !== 'string') {
+			return new Map();
+		}
+		try {
+			const value: unknown = JSON.parse(state.val);
+			if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+				return new Map();
+			}
+			const pending = new Map<string, PendingRecordMetadata>();
+			for (const [sourceId, recordValue] of Object.entries(value)) {
+				if (
+					!RECORD_ID_PATTERN.test(sourceId) ||
+					typeof recordValue !== 'object' ||
+					recordValue === null ||
+					Array.isArray(recordValue)
+				) {
+					continue;
+				}
+				const record = recordValue as Record<string, unknown>;
+				const name = isStringOrTranslated(record.name) ? record.name : undefined;
+				const appliedPath =
+					typeof record.appliedPath === 'string' && SAFE_READABLE_RECORD_PATH_PATTERN.test(record.appliedPath)
+						? record.appliedPath
+						: undefined;
+				const fieldsValue = record.fields;
+				const fields = new Map<string, PreservedRecordFieldMetadata>();
+				if (typeof fieldsValue === 'object' && fieldsValue !== null && !Array.isArray(fieldsValue)) {
+					for (const [fieldId, metadataValue] of Object.entries(fieldsValue)) {
+						if (
+							!RECORD_ID_PATTERN.test(fieldId) ||
+							typeof metadataValue !== 'object' ||
+							metadataValue === null ||
+							Array.isArray(metadataValue)
+						) {
+							continue;
+						}
+						const metadata = metadataValue as Record<string, unknown>;
+						const fieldName = isStringOrTranslated(metadata.name) ? metadata.name : undefined;
+						const custom = metadata.custom;
+						const customSettings =
+							typeof custom === 'object' && custom !== null && !Array.isArray(custom)
+								? (custom as ioBroker.StateCommon['custom'])
+								: undefined;
+						const customSourceId =
+							typeof metadata.customSourceId === 'string' &&
+							metadata.customSourceId.startsWith(`${base}.`)
+								? metadata.customSourceId
+								: undefined;
+						if (fieldName !== undefined || customSettings !== undefined) {
+							fields.set(fieldId, {
+								...(fieldName === undefined ? {} : { name: fieldName }),
+								...(customSettings === undefined
+									? {}
+									: { custom: customSettings, ...(customSourceId ? { customSourceId } : {}) }),
+							});
+						}
+					}
+				}
+				if (name !== undefined || fields.size > 0 || appliedPath !== undefined) {
+					pending.set(sourceId, {
+						...(name === undefined ? {} : { name }),
+						fields,
+						...(appliedPath === undefined ? {} : { appliedPath }),
+					});
+				}
+			}
+			return pending;
+		} catch {
+			return new Map();
+		}
 	}
 
 	private async readDailySubstitutionDates(id: string): Promise<string[]> {
