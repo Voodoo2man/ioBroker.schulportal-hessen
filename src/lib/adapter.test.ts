@@ -1544,34 +1544,40 @@ describe('non-compacted resource records', () => {
 			'[{"period":"3","class":"9B","substitution":"Room change","teacher":"","subject":"Physics","room":"C4","note":""}]',
 		);
 		expect(states.get('substitutions.json')?.val).to.equal(JSON.stringify(records));
-		expect(states.get('substitutions.2026-11-12.json')?.val).to.equal(states.get('substitutions.today.json')?.val);
-		expect(states.get('substitutions.2026-11-13.json')?.val).to.equal(
-			states.get('substitutions.tomorrow.json')?.val,
-		);
+		expect(states.has('substitutions.2026-11-12.json')).to.equal(false);
+		expect(states.has('substitutions.2026-11-13.json')).to.equal(false);
 		expect(states.get('substitutions.2026-11-14.json')?.val).to.contain('"subject":"Music"');
 		expect(states.get('substitutions.2026-11-14.portal-record.subject')?.val).to.equal('Music');
-		expect(objects.has('substitutions.2026-11-12')).to.equal(true);
-		expect(objects.has('substitutions.2026-11-13')).to.equal(true);
+		expect(objects.has('substitutions.2026-11-12')).to.equal(false);
+		expect(objects.has('substitutions.2026-11-13')).to.equal(false);
+		expect(objects.has('substitutions.2026-11-14')).to.equal(true);
 		expect(objects.get('substitutions.today')?.type).to.equal('channel');
 		const firstSourceId = createHash('sha256').update(records[0].id).digest('hex');
 		const secondSourceId = createHash('sha256').update(records[1].id).digest('hex');
 		const unknownSourceId = createHash('sha256').update(records[2].id).digest('hex');
 		const invalidSourceId = createHash('sha256').update(records[3].id).digest('hex');
+		const secondTodaySourceId = createHash('sha256').update(records[4].id).digest('hex');
 		const firstRecordPath = readableRecordPath(states, 'substitutions', firstSourceId);
 		const secondRecordPath = readableRecordPath(states, 'substitutions', secondSourceId);
 		const unknownRecordPath = readableRecordPath(states, 'substitutions', unknownSourceId);
 		const invalidRecordPath = readableRecordPath(states, 'substitutions', invalidSourceId);
-		expect(firstRecordPath).to.match(/^2026-11-12\.portal-record(?:-\d+)?$/u);
-		expect(secondRecordPath).to.match(/^2026-11-13\.portal-record(?:-\d+)?$/u);
+		const secondTodayRecordPath = readableRecordPath(states, 'substitutions', secondTodaySourceId);
+		expect([firstRecordPath, secondTodayRecordPath].sort()).to.deep.equal([
+			'today.portal-record',
+			'today.portal-record-2',
+		]);
+		expect(secondRecordPath).to.equal('tomorrow.portal-record');
 		expect(unknownRecordPath).to.match(/^undated\.portal-record(?:-\d+)?$/u);
 		expect(invalidRecordPath).to.match(/^undated\.portal-record(?:-\d+)?$/u);
 		expect(objects.has(`substitutions.${firstRecordPath}`)).to.equal(true);
+		expect(states.get(`substitutions.${firstRecordPath}.subject`)?.val).to.equal('Mathematics');
+		expect(states.get(`substitutions.${secondRecordPath}.subject`)?.val).to.equal('Physics');
 		expect(states.get(`substitutions.${firstRecordPath}.portaldate`)?.val).to.equal('12.11.2026');
 		expect(states.get(`substitutions.${firstRecordPath}.period`)?.val).to.equal('2');
 		expect(states.get(`substitutions.${secondRecordPath}.portaldate`)?.val).to.equal('13.11.2026');
 		expect(states.get(`substitutions.${unknownRecordPath}.subject`)?.val).to.equal('Unassigned');
 		expect(states.get(`substitutions.${invalidRecordPath}.subject`)?.val).to.equal('Invalid date');
-		for (const date of ['today', 'tomorrow', '2026-11-12', '2026-11-13', '2026-11-14']) {
+		for (const date of ['today', 'tomorrow', '2026-11-14']) {
 			expect(objects.get(`substitutions.${date}.json`)?.common).to.include({
 				type: 'string',
 				role: 'json',
@@ -1581,6 +1587,39 @@ describe('non-compacted resource records', () => {
 		}
 		expect(objects.has('substitutions.unknown-date.json')).to.equal(false);
 		expect(objects.has('substitutions.2026-02-31')).to.equal(false);
+	});
+
+	it('publishes current and next substitutions only under their relative channels', async () => {
+		const { adapter, objects, states } = makeTestAdapter();
+		await adapter.createObjectTree();
+		const records = [
+			jsonRecord('today', { portalDate: '12.11.2026', columns: [{ header: 'Fach', value: 'Mathematics' }] }),
+			jsonRecord('tomorrow', { portalDate: '13.11.2026', columns: [{ header: 'Fach', value: 'Physics' }] }),
+			jsonRecord('later', { portalDate: '14.11.2026', columns: [{ header: 'Fach', value: 'Music' }] }),
+		];
+		const result = await adapter.refreshResource(
+			'substitutions',
+			() =>
+				Promise.resolve({
+					status: 200,
+					classification: 'success',
+					contentType: 'application/json',
+					body: Buffer.from('[]'),
+				}),
+			() => ({ status: 'complete', kind: 'substitutions', records, groups: [] }),
+			getPortalDateWindow(new Date('2026-11-11T23:30:00Z')),
+		);
+
+		expect(result.success).to.equal(true);
+		expect(states.get('substitutions.today.json')?.val).to.contain('"subject":"Mathematics"');
+		expect(states.get('substitutions.tomorrow.json')?.val).to.contain('"subject":"Physics"');
+		expect(states.has('substitutions.2026-11-12.json')).to.equal(false);
+		expect(states.has('substitutions.2026-11-13.json')).to.equal(false);
+		expect(objects.has('substitutions.2026-11-12')).to.equal(false);
+		expect(objects.has('substitutions.2026-11-13')).to.equal(false);
+		expect(states.get('substitutions.2026-11-14.json')?.val).to.contain('"subject":"Music"');
+		expect(objects.has('substitutions.2026-11-14')).to.equal(true);
+		expect(states.get('substitutions.dailyJsonDates')?.val).to.equal('["2026-11-14"]');
 	});
 
 	it('preserves daily substitution states on incomplete refreshes and removes stale tracked dates only after completion', async () => {
@@ -1664,7 +1703,7 @@ describe('non-compacted resource records', () => {
 		expect(states.get('substitutions.dailyJsonDates')?.val).to.equal('["2026-11-12"]');
 	});
 
-	it('preserves dated substitution IDs and updates live aliases across a rollover', async () => {
+	it('uses relative substitution channels and updates live aliases across a rollover', async () => {
 		const { adapter, objects, states } = makeTestAdapter();
 		await adapter.createObjectTree();
 		const records = [
@@ -1691,8 +1730,8 @@ describe('non-compacted resource records', () => {
 		const forNov12 = getPortalDateWindow(new Date('2026-11-11T23:30:00Z'));
 		const forNov13 = getPortalDateWindow(new Date('2026-11-12T23:30:00Z'));
 		const prefix = 'substitutions';
-		const todayRecord = `${prefix}.2026-11-12.portal-record`;
-		const tomorrowRecord = `${prefix}.2026-11-13.portal-record`;
+		const row12Id = createHash('sha256').update('json:row-12').digest('hex');
+		const row13Id = createHash('sha256').update('json:row-13').digest('hex');
 		const oldDate = `${prefix}.2026-11-12`;
 		const subject = (id: string): unknown => states.get(`${id}.subject`)?.val;
 		const dateJson = (day: string): unknown => states.get(`${prefix}.${day}.json`)?.val;
@@ -1708,7 +1747,18 @@ describe('non-compacted resource records', () => {
 		await complete(BEFORE_TEST_SUBSTITUTION_DATES);
 		const legacyJson = dateJson('2026-11-12');
 		const previousManifest = states.get(`${prefix}.recordPaths`)?.val;
-		await adapter.extendObjectAsync(`${oldDate}.portal-record`, { common: { name: 'My slot label' } });
+		await adapter.extendObjectAsync(`${oldDate}.portal-record`, {
+			common: { name: { en: 'My slot label', de: 'Mein Slot' } },
+		});
+		await adapter.extendObjectAsync(`${prefix}.2026-11-13.portal-record`, {
+			common: { name: 'Tomorrow slot label' },
+		});
+		await adapter.extendObjectAsync(`${oldDate}.portal-record.subject`, {
+			common: { name: 'My subject label', custom: { 'test.0': { enabled: true } } },
+		});
+		await adapter.extendObjectAsync(`${prefix}.2026-11-13.portal-record.subject`, {
+			common: { name: 'Tomorrow subject label', custom: { 'test.0': { enabled: false } } },
+		});
 		await adapter.refreshResource(
 			'substitutions',
 			read,
@@ -1721,33 +1771,93 @@ describe('non-compacted resource records', () => {
 
 		const currentWindow = await complete(forNov12);
 		expect(currentWindow.status).to.equal('complete');
-		expect(states.get(`${prefix}.dailyJsonDates`)?.val).to.equal('["2026-11-12","2026-11-13"]');
-		expect(objects.has(`${prefix}.2026-11-13`)).to.equal(true);
-		expect(dateJson('today')).to.equal(legacyJson);
+		expect(states.get(`${prefix}.dailyJsonDates`)?.val).to.equal('[]');
+		expect(objects.has(`${prefix}.2026-11-12`)).to.equal(false);
+		expect(objects.has(`${prefix}.2026-11-13`)).to.equal(false);
+		const todayRecord = `${prefix}.${readableRecordPath(states, prefix, row12Id)}`;
+		const tomorrowRecord = `${prefix}.${readableRecordPath(states, prefix, row13Id)}`;
+		expect(todayRecord).to.equal(`${prefix}.today.portal-record`);
+		expect(tomorrowRecord).to.equal(`${prefix}.tomorrow.portal-record`);
+		expect(dateJson('today')).to.contain('Math');
 		expect(dateJson('tomorrow')).to.contain('Music');
 		expect(subject(todayRecord)).to.equal('Math');
 		expect(subject(tomorrowRecord)).to.equal('Music');
-		expect(objects.get(todayRecord)?.common.name).to.equal('My slot label');
+		expect(objects.get(todayRecord)?.common.name).to.deep.equal({ en: 'My slot label', de: 'Mein Slot' });
+		expect(objects.get(tomorrowRecord)?.common.name).to.equal('Tomorrow slot label');
+		expect(objects.get(`${todayRecord}.subject`)?.common.name).to.equal('My subject label');
+		expect(objects.get(`${todayRecord}.subject`)?.common.custom).to.deep.equal({ 'test.0': { enabled: true } });
+		expect(objects.get(`${tomorrowRecord}.subject`)?.common.name).to.equal('Tomorrow subject label');
+		expect(objects.get(`${tomorrowRecord}.subject`)?.common.custom).to.deep.equal({ 'test.0': { enabled: false } });
+
+		const staleRecordId = `${prefix}.2026-11-12.portal-record`;
+		const staleRecord = objects.get(staleRecordId);
+		objects.set(staleRecordId, {
+			...(staleRecord ?? { type: 'channel', common: {}, native: {} }),
+			_id: staleRecordId,
+			common: { ...staleRecord?.common, name: 'Old slot label' },
+		});
+		const staleSubjectId = `${staleRecordId}.subject`;
+		const staleSubject = objects.get(staleSubjectId);
+		objects.set(staleSubjectId, {
+			...(staleSubject ?? { type: 'state', common: {}, native: {} }),
+			_id: staleSubjectId,
+			common: { ...staleSubject?.common, name: 'Old subject label', custom: { 'test.0': { enabled: true } } },
+		});
+		const recordPaths = JSON.parse(String(states.get(`${prefix}.recordPaths`)?.val)) as Record<string, string[]>;
+		recordPaths[row12Id] = ['2026-11-12.portal-record', 'today.portal-record'];
+		states.set(`${prefix}.recordPaths`, state(JSON.stringify(recordPaths)));
+		await adapter.extendObjectAsync(todayRecord, {
+			common: { name: { en: 'Latest slot label', de: 'Aktueller Slot' } },
+		});
+		await adapter.extendObjectAsync(`${todayRecord}.subject`, {
+			common: { name: 'Latest subject label', custom: { 'test.0': { enabled: false } } },
+		});
+		await complete(forNov12);
+		expect(objects.get(todayRecord)?.common.name).to.deep.equal({ en: 'Latest slot label', de: 'Aktueller Slot' });
+		expect(objects.get(`${todayRecord}.subject`)?.common.name).to.equal('Latest subject label');
+		expect(objects.get(`${todayRecord}.subject`)?.common.custom).to.deep.equal({ 'test.0': { enabled: false } });
 
 		const notesId = `${prefix}.today.notes`;
 		objects.set(notesId, { _id: notesId, type: 'channel', common: { name: 'User notes' }, native: {} });
 		const paths = JSON.parse(String(states.get(`${prefix}.recordPaths`)?.val)) as Record<string, string[]>;
 		paths['legacy-fixed-paths'] = ['today', 'today.json', 'today.notes', 'tomorrow', 'tomorrow.json'];
 		states.set(`${prefix}.recordPaths`, state(JSON.stringify(paths)));
-		const rollover = await complete(forNov13);
+		const rollover = await complete(forNov13, [...records].reverse());
 		expect(rollover.status).to.equal('complete');
+		const todayAfterRollover = `${prefix}.${readableRecordPath(states, prefix, row13Id)}`;
 		expect(dateJson('today')).to.contain('Music');
 		expect(dateJson('tomorrow')).to.equal('[]');
-		expect(subject(todayRecord)).to.equal('Math');
-		expect(subject(tomorrowRecord)).to.equal('Music');
-		expect(objects.get(todayRecord)?.common.name).to.equal('My slot label');
+		expect(subject(todayAfterRollover)).to.equal('Music');
+		expect(objects.get(todayAfterRollover)?.common.name).to.equal('Tomorrow slot label');
+		expect(objects.get(`${todayAfterRollover}.subject`)?.common.name).to.equal('Tomorrow subject label');
+		expect(objects.get(`${todayAfterRollover}.subject`)?.common.custom).to.deep.equal({
+			'test.0': { enabled: false },
+		});
+		expect(subject(tomorrowRecord)).to.equal(undefined);
+		expect(subject(`${prefix}.2026-11-12.portal-record`)).to.equal('Math');
+		expect(objects.get(`${prefix}.2026-11-12.portal-record.subject`)?.common.name).to.equal('Latest subject label');
+		expect(objects.get(`${prefix}.2026-11-12.portal-record.subject`)?.common.custom).to.deep.equal({
+			'test.0': { enabled: false },
+		});
+		expect(objects.get(`${prefix}.2026-11-12.portal-record`)?.common.name).to.deep.equal({
+			en: 'Latest slot label',
+			de: 'Aktueller Slot',
+		});
+		expect(objects.has(`${prefix}.2026-11-12`)).to.equal(true);
+		expect(objects.has(`${prefix}.2026-11-13`)).to.equal(false);
 		expect(objects.has(notesId)).to.equal(true);
 
-		await complete(forNov13, []);
+		const emptyWindow = await complete(forNov13, []);
+		expect(emptyWindow.status).to.equal('complete-cleanup-pending');
 		expect(objects.has(`${prefix}.today`)).to.equal(true);
 		expect(objects.has(`${prefix}.tomorrow`)).to.equal(true);
-		expect(objects.has(todayRecord)).to.equal(false);
+		expect(objects.has(todayRecord)).to.equal(true);
 		expect(objects.has(tomorrowRecord)).to.equal(false);
+		expect(objects.get(`${todayRecord}.subject`)?.common.custom).to.deep.equal({ 'test.0': { enabled: false } });
+		expect(objects.has(`${prefix}.2026-11-12`)).to.equal(true);
+		expect(objects.get(`${prefix}.2026-11-12.portal-record.subject`)?.common.custom).to.deep.equal({
+			'test.0': { enabled: false },
+		});
 		expect(dateJson('today')).to.equal('[]');
 		expect(dateJson('tomorrow')).to.equal('[]');
 	});
@@ -1982,7 +2092,7 @@ describe('inbox header categorization', () => {
 		expect(first).to.deep.equal({ success: true, degraded: true, status: 'complete-cleanup-pending' });
 		const paths = JSON.parse(String(states.get(`${base}.recordPaths`)?.val)) as Record<string, string[]>;
 		const currentPath = paths[sourceId]?.find(path => path.toLowerCase() !== 'recordids');
-		expect(paths).to.deep.equal({ [sourceId]: ['recordids', currentPath].sort() });
+		expect(paths).to.deep.equal({ [sourceId]: [currentPath, 'recordids'] });
 		expect(states.get(`${base}.${currentPath}.subject`)?.val).to.equal('recordIds');
 		expect(objects.has(legacyId)).to.equal(true);
 
