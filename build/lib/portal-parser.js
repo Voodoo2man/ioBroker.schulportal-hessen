@@ -89,14 +89,14 @@ function parsePortalResourceInternal(kind, body, contentType, recoverMalformedTi
   return parseHtmlRecords(kind, source, recoverMalformedTimetableDetail);
 }
 function getFormat(kind, body, contentType) {
-  const mimeType = contentType == null ? void 0 : contentType.split(";", 1)[0].trim().toLowerCase();
-  if (mimeType == null ? void 0 : mimeType.includes("json")) {
+  const mimeType = contentType?.split(";", 1)[0].trim().toLowerCase();
+  if (mimeType?.includes("json")) {
     return "json";
   }
-  if ((mimeType == null ? void 0 : mimeType.includes("html")) || (mimeType == null ? void 0 : mimeType.includes("xhtml"))) {
+  if (mimeType?.includes("html") || mimeType?.includes("xhtml")) {
     return "html";
   }
-  if (mimeType == null ? void 0 : mimeType.includes("csv")) {
+  if (mimeType?.includes("csv")) {
     return "csv";
   }
   if (mimeType && /(?:^|\/)(?:calendar|icalendar|x-vcalendar|ics)$/u.test(mimeType)) {
@@ -234,7 +234,7 @@ function sanitizeMessageText(value) {
     return null;
   }
 }
-const OMIT_JSON_VALUE = Symbol("omit-json-value");
+const OMIT_JSON_VALUE = /* @__PURE__ */ Symbol("omit-json-value");
 function sanitizeJsonFields(fields, omitUrls = false) {
   const safe = [];
   for (const [name, value] of Object.entries(fields)) {
@@ -254,13 +254,12 @@ function sanitizeJsonFields(fields, omitUrls = false) {
   return Object.fromEntries(safe);
 }
 function sanitizeJsonValue(value, isUrlField = false, omitUrls = false) {
-  var _a;
   if (typeof value === "string") {
     if (/<\/?[a-z][^>]*>/iu.test(value)) {
       return OMIT_JSON_VALUE;
     }
     if (isUrlField || looksLikeUrl(value)) {
-      return omitUrls ? OMIT_JSON_VALUE : (_a = safeRelativePath(value)) != null ? _a : OMIT_JSON_VALUE;
+      return omitUrls ? OMIT_JSON_VALUE : safeRelativePath(value) ?? OMIT_JSON_VALUE;
     }
     return value;
   }
@@ -286,10 +285,9 @@ function hasDuplicateRecordIds(records) {
   return false;
 }
 function getJsonId(fields) {
-  var _a;
   const idNames = ["uid", "fremuid", "fremduid", "id", "eventid"];
   for (const idName of idNames) {
-    const sourceId = (_a = Object.entries(fields).find(([name]) => normalizeRecordKey(name) === idName)) == null ? void 0 : _a[1];
+    const sourceId = Object.entries(fields).find(([name]) => normalizeRecordKey(name) === idName)?.[1];
     if (typeof sourceId === "string" && isSafeExplicitId(sourceId) || typeof sourceId === "number") {
       return hashSourceId(String(sourceId));
     }
@@ -341,9 +339,8 @@ const PORTAL_COLUMN_ALIASES = /* @__PURE__ */ new Map([
   ["thema datum inhalt wenn hinterlegt hausaufgaben wenn hinterlegt", "lesson details"]
 ]);
 function canonicalPortalColumn(header) {
-  var _a;
   const normalized = header.normalize("NFKD").replace(new RegExp("\\p{M}", "gu"), "").toLowerCase().replace(/ß/gu, "ss").replace(/[^a-z0-9]+/gu, " ").trim();
-  return (_a = PORTAL_COLUMN_ALIASES.get(normalized)) != null ? _a : normalized;
+  return PORTAL_COLUMN_ALIASES.get(normalized) ?? normalized;
 }
 const PROFILE_FIELD_DISPLAY_NAMES = /* @__PURE__ */ new Map([
   ["name", "Name"],
@@ -353,8 +350,7 @@ const PROFILE_FIELD_DISPLAY_NAMES = /* @__PURE__ */ new Map([
   ["schule", "School"]
 ]);
 function getProfileFieldDisplayName(label) {
-  var _a;
-  return (_a = PROFILE_FIELD_DISPLAY_NAMES.get(normalizePortalHeader(label))) != null ? _a : null;
+  return PROFILE_FIELD_DISPLAY_NAMES.get(normalizePortalHeader(label)) ?? null;
 }
 function getProfileSummaryField(label) {
   switch (normalizeRecordKey(label)) {
@@ -383,14 +379,12 @@ function isTimetableDateHeader(header) {
   return /date|datum|weekday|wochentag/u.test(label) || /(^|[^a-z])(day|tag)([^a-z]|$)/u.test(label);
 }
 function normalizeTimetableWeekday(value) {
-  var _a, _b, _c;
-  const token = (_a = normalizePortalLabel(value.trim()).match(/^[a-z]+/u)) == null ? void 0 : _a[0];
-  return (_c = (_b = TIMETABLE_WEEKDAYS.find((day) => day.names.includes(token != null ? token : ""))) == null ? void 0 : _b.id) != null ? _c : null;
+  const token = normalizePortalLabel(value.trim()).match(/^[a-z]+/u)?.[0];
+  return TIMETABLE_WEEKDAYS.find((day) => day.names.includes(token ?? ""))?.id ?? null;
 }
 function getProfileFieldId(label, occurrences) {
-  var _a;
   const normalizedLabel = label.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
-  const occurrence = ((_a = occurrences.get(normalizedLabel)) != null ? _a : 0) + 1;
+  const occurrence = (occurrences.get(normalizedLabel) ?? 0) + 1;
   occurrences.set(normalizedLabel, occurrence);
   return hashId({ recordType: "profile", label: normalizedLabel, occurrence });
 }
@@ -398,7 +392,6 @@ function hashSourceId(sourceId) {
   return `source:${(0, import_node_crypto.createHash)("sha256").update(sourceId).digest("hex")}`;
 }
 function canonicalJson(value) {
-  var _a;
   if (typeof value === "string") {
     return JSON.stringify(normalizeText(value));
   }
@@ -408,7 +401,7 @@ function canonicalJson(value) {
   if (isRecord(value)) {
     return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
   }
-  return (_a = JSON.stringify(value)) != null ? _a : "null";
+  return JSON.stringify(value) ?? "null";
 }
 function canonicalCalendarDateField(key) {
   switch (normalizeRecordKey(key)) {
@@ -534,11 +527,10 @@ function calendarHeaderScore(headers) {
   return headers.filter((header) => calendarFieldForHeader(header) !== null).length;
 }
 function calendarFieldForHeader(header) {
-  var _a, _b;
   const normalized = normalizeRecordKey(header.trim());
-  return (_b = (_a = Object.entries(SCHOOL_CALENDAR_HEADER_ALIASES).find(
+  return Object.entries(SCHOOL_CALENDAR_HEADER_ALIASES).find(
     ([, aliases]) => aliases.includes(normalized)
-  )) == null ? void 0 : _a[0]) != null ? _b : null;
+  )?.[0] ?? null;
 }
 function parseAllDayValue(value) {
   const normalized = normalizeRecordKey(value.trim());
@@ -596,7 +588,7 @@ function parseSchoolCalendarIcal(body) {
         return { status: "invalid", kind: "school-calendar", reason: "malformed-icalendar" };
       }
       if (component === "VEVENT") {
-        const record = createIcalEventRecord(eventProperties != null ? eventProperties : []);
+        const record = createIcalEventRecord(eventProperties ?? []);
         if (!record) {
           return { status: "invalid", kind: "school-calendar", reason: "malformed-icalendar" };
         }
@@ -613,7 +605,7 @@ function parseSchoolCalendarIcal(body) {
       return { status: "invalid", kind: "school-calendar", reason: "malformed-icalendar" };
     }
     if (components.at(-1) === "VEVENT" && components.length === 2) {
-      eventProperties == null ? void 0 : eventProperties.push(property);
+      eventProperties?.push(property);
     }
   }
   if (!calendarStarted || !calendarEnded || components.length > 0) {
@@ -643,7 +635,6 @@ function unfoldIcalLines(body) {
   return lines;
 }
 function parseIcalProperty(line) {
-  var _a;
   const separator = findIcalValueSeparator(line);
   if (separator <= 0) {
     return null;
@@ -652,7 +643,7 @@ function parseIcalProperty(line) {
   if (!headerParts || headerParts.length === 0) {
     return null;
   }
-  const rawName = (_a = headerParts[0].split(".").at(-1)) != null ? _a : "";
+  const rawName = headerParts[0].split(".").at(-1) ?? "";
   if (!/^[A-Za-z][A-Za-z0-9-]*$/u.test(rawName)) {
     return null;
   }
@@ -736,9 +727,8 @@ function unescapeIcalText(value) {
   return result;
 }
 function createIcalEventRecord(properties) {
-  var _a;
   const start = properties.find((property) => property.name === "DTSTART");
-  if (!(start == null ? void 0 : start.value)) {
+  if (!start?.value) {
     return null;
   }
   const startType = getIcalDateType(start);
@@ -766,8 +756,7 @@ function createIcalEventRecord(properties) {
     }
   }
   const setFirstProperty = (name, field) => {
-    var _a2;
-    const value = (_a2 = properties.find((property) => property.name === name)) == null ? void 0 : _a2.value;
+    const value = properties.find((property) => property.name === name)?.value;
     if (value !== void 0) {
       fields[field] = value;
     }
@@ -782,14 +771,13 @@ function createIcalEventRecord(properties) {
   }
   const organizer = properties.find((property) => property.name === "ORGANIZER");
   if (organizer) {
-    fields.responsible = (_a = organizer.params.CN) != null ? _a : organizer.value;
+    fields.responsible = organizer.params.CN ?? organizer.value;
   }
   const safeFields = sanitizeJsonFields(fields);
   return { format: "json", id: getJsonId(safeFields), fields: safeFields };
 }
 function getIcalDateType(property) {
-  var _a;
-  const type = (_a = property.params.VALUE) == null ? void 0 : _a.toUpperCase();
+  const type = property.params.VALUE?.toUpperCase();
   if (type === "DATE" || !type && /^\d{8}$/u.test(property.value)) {
     return /^\d{8}$/u.test(property.value) ? "DATE" : null;
   }
@@ -799,7 +787,6 @@ function getIcalDateType(property) {
   return /^\d{8}T\d{6}Z?$/u.test(property.value) ? "DATE-TIME" : null;
 }
 function parseHtmlRecords(kind, body, recoverMalformedTimetableDetail = false) {
-  var _a, _b;
   let root;
   try {
     root = (0, import_node_html_parser.parse)(body);
@@ -893,7 +880,7 @@ function parseHtmlRecords(kind, body, recoverMalformedTimetableDetail = false) {
     const result = parseTable(
       table,
       section,
-      printableRowsOnly != null ? printableRowsOnly : false,
+      printableRowsOnly ?? false,
       kind === "lessons" && section === "mappen",
       kind === "file-metadata"
     );
@@ -905,7 +892,7 @@ function parseHtmlRecords(kind, body, recoverMalformedTimetableDetail = false) {
       };
     }
     if (kind === "file-metadata") {
-      const fileHeaders = (_b = (_a = result.group.headers[0]) == null ? void 0 : _a.map((cell) => fileFieldForHeader(cell.text))) != null ? _b : [];
+      const fileHeaders = result.group.headers[0]?.map((cell) => fileFieldForHeader(cell.text)) ?? [];
       if (!["name", "modified", "size"].every((header) => fileHeaders.includes(header))) {
         return { status: "invalid", kind, reason: "unexpected-html-structure" };
       }
@@ -931,30 +918,27 @@ function parseHtmlRecords(kind, body, recoverMalformedTimetableDetail = false) {
   return { status: "complete", kind, records, groups };
 }
 function isLearnersTabPanel(root, panel) {
-  var _a, _b;
   const panelId = panel.getAttribute("id");
-  const labelledBy = ((_a = panel.getAttribute("aria-labelledby")) != null ? _a : "").split(/\s+/u).filter(Boolean);
+  const labelledBy = (panel.getAttribute("aria-labelledby") ?? "").split(/\s+/u).filter(Boolean);
   const labels = allElements(root).filter((element) => {
     const elementId = element.getAttribute("id");
     return typeof elementId === "string" && labelledBy.includes(elementId) || typeof panelId === "string" && (element.getAttribute("aria-controls") === panelId || element.getAttribute("href") === `#${panelId}`);
   });
-  const labelText = [(_b = panel.getAttribute("aria-label")) != null ? _b : "", ...labels.map((label) => label.text)].join(" ").replace(/\s+/gu, " ").toLocaleLowerCase();
+  const labelText = [panel.getAttribute("aria-label") ?? "", ...labels.map((label) => label.text)].join(" ").replace(/\s+/gu, " ").toLocaleLowerCase();
   return /\blernende\b/u.test(labelText);
 }
 function parseParentTimetableIndex(root) {
-  var _a, _b, _c;
   const learnerPanels = new Set(
     allElements(root).filter(
       (element) => element.getAttribute("role") === "tabpanel" && isLearnersTabPanel(root, element)
     )
   );
   const links = root.querySelectorAll("a[href]").filter((anchor) => {
-    var _a2, _b2;
     const panel = anchor.closest('[role="tabpanel"]');
-    if (!panel || !learnerPanels.has(panel) || !((_a2 = anchor.parentNode) == null ? void 0 : _a2.classList.contains("list-group"))) {
+    if (!panel || !learnerPanels.has(panel) || !anchor.parentNode?.classList.contains("list-group")) {
       return false;
     }
-    return /(?:[?&])a=detail_klasse(?:&|$)/u.test((_b2 = anchor.getAttribute("href")) != null ? _b2 : "");
+    return /(?:[?&])a=detail_klasse(?:&|$)/u.test(anchor.getAttribute("href") ?? "");
   });
   if (links.length === 0) {
     return null;
@@ -970,7 +954,7 @@ function parseParentTimetableIndex(root) {
   const ids = /* @__PURE__ */ new Set();
   const children = [];
   for (const anchor of links) {
-    const href = (_a = anchor.getAttribute("href")) != null ? _a : "";
+    const href = anchor.getAttribute("href") ?? "";
     let url;
     try {
       url = new URL(href, "https://start.schulportal.hessen.de");
@@ -978,8 +962,8 @@ function parseParentTimetableIndex(root) {
       return invalid;
     }
     const queryKeys = [...url.searchParams.keys()].sort();
-    const classId = (_b = url.searchParams.get("k")) != null ? _b : "";
-    const studentId = (_c = url.searchParams.get("p")) != null ? _c : "";
+    const classId = url.searchParams.get("k") ?? "";
+    const studentId = url.searchParams.get("p") ?? "";
     if (url.origin !== "https://start.schulportal.hessen.de" || url.pathname !== "/stundenplan.php" || url.hash || JSON.stringify(queryKeys) !== JSON.stringify(["a", "e", "k", "p"]) || url.searchParams.get("e") !== "1" || url.searchParams.get("a") !== "detail_klasse" || !/^[A-Za-z0-9_-]{1,32}$/u.test(classId) || !/^[0-9]{1,20}$/u.test(studentId)) {
       return invalid;
     }
@@ -996,12 +980,8 @@ function parseParentTimetableIndex(root) {
   return { status: "complete", kind: "timetable", records: [], groups: [], timetableChildren: children };
 }
 function parseParentLessonTabs(root) {
-  var _a, _b, _c, _d, _e, _f;
   const anchors = root.querySelectorAll("a[href]").filter(
-    (anchor) => {
-      var _a2;
-      return anchor.getAttribute("data-toggle") === "tab" && ((_a2 = anchor.getAttribute("href")) != null ? _a2 : "").startsWith("#p");
-    }
+    (anchor) => anchor.getAttribute("data-toggle") === "tab" && (anchor.getAttribute("href") ?? "").startsWith("#p")
   );
   if (anchors.length === 0) {
     return null;
@@ -1015,7 +995,7 @@ function parseParentLessonTabs(root) {
   const groups = [];
   const records = [];
   for (const anchor of anchors) {
-    const href = (_a = anchor.getAttribute("href")) != null ? _a : "";
+    const href = anchor.getAttribute("href") ?? "";
     if (!/^#p\d+$/u.test(href)) {
       return invalid;
     }
@@ -1024,7 +1004,7 @@ function parseParentLessonTabs(root) {
       return invalid;
     }
     const matchingPanels = allElements(root).filter((element) => element.getAttribute("id") === href.slice(1));
-    if (matchingPanels.length !== 1 || ((_b = matchingPanels[0]) == null ? void 0 : _b.tagName) !== "DIV" || !matchingPanels[0].classList.contains("tab-pane")) {
+    if (matchingPanels.length !== 1 || matchingPanels[0]?.tagName !== "DIV" || !matchingPanels[0].classList.contains("tab-pane")) {
       return invalid;
     }
     const childId = (0, import_node_crypto.createHash)("sha256").update(href.slice(1)).digest("hex");
@@ -1065,24 +1045,24 @@ function parseParentLessonTabs(root) {
       if (!result.confirmedStructure) {
         return invalid;
       }
-      verifiedSections.add(childSection != null ? childSection : "other");
+      verifiedSections.add(childSection ?? "other");
       const idCounts = /* @__PURE__ */ new Map();
       for (const record of result.records) {
-        idCounts.set(record.id, ((_c = idCounts.get(record.id)) != null ? _c : 0) + 1);
+        idCounts.set(record.id, (idCounts.get(record.id) ?? 0) + 1);
       }
       const tableRecordIds = /* @__PURE__ */ new Set();
       const tableRecords = [];
       for (const record of result.records) {
         let sourceId = record.id;
-        if (((_d = idCounts.get(record.id)) != null ? _d : 0) > 1) {
+        if ((idCounts.get(record.id) ?? 0) > 1) {
           if (record.format !== "html") {
             return invalid;
           }
           sourceId = hashId({
             attributes: record.attributes,
             fields: record.fields,
-            courseId: (_e = record.courseId) != null ? _e : null,
-            markers: (_f = record.markers) != null ? _f : []
+            courseId: record.courseId ?? null,
+            markers: record.markers ?? []
           });
         }
         if (tableRecordIds.has(sourceId)) {
@@ -1120,20 +1100,19 @@ function parseParentLessonTabs(root) {
   return { status: "complete", kind: "lessons", records, groups, children };
 }
 function getNestedChildLessonPanes(panel, parentId) {
-  var _a;
   const anchors = panel.querySelectorAll("a[href]").filter((anchor) => anchor.getAttribute("data-toggle") === "tab" && anchor.closest(".tab-pane") === panel);
   const paneIds = /* @__PURE__ */ new Set();
   const panes = [];
   for (const anchor of anchors) {
-    const match = /^#([A-Za-z][A-Za-z0-9_-]*)$/u.exec((_a = anchor.getAttribute("href")) != null ? _a : "");
-    if (!(match == null ? void 0 : match[1]) || match[1] === parentId) {
+    const match = /^#([A-Za-z][A-Za-z0-9_-]*)$/u.exec(anchor.getAttribute("href") ?? "");
+    if (!match?.[1] || match[1] === parentId) {
       continue;
     }
     const id = match[1];
     const section = getChildLessonSection(id, parentId.slice(1));
     const matchingPanes = allElements(panel).filter((element) => element.getAttribute("id") === id);
     const pane = matchingPanes.length === 1 ? matchingPanes[0] : void 0;
-    let owner = pane == null ? void 0 : pane.parentNode;
+    let owner = pane?.parentNode;
     while (owner && owner !== panel && !owner.classList.contains("tab-pane")) {
       owner = owner.parentNode;
     }
@@ -1213,7 +1192,6 @@ function parseAccountHtml(root) {
   return { status: "complete", kind: "account", records, groups: [] };
 }
 function parseOwnSubstitutionTables(root) {
-  var _a, _b, _c, _d;
   const kind = "substitutions";
   if (root.querySelectorAll(".btn-ganzerplan").length > 0) {
     return { status: "unavailable", kind, reason: "substitution-whole-plan-button-present" };
@@ -1231,10 +1209,7 @@ function parseOwnSubstitutionTables(root) {
   }
   const expectedDates = new Set(dates.filter((date) => date !== null));
   const tables = allElements(root).filter(
-    (element) => {
-      var _a2;
-      return element.tagName === "TABLE" && ((_a2 = element.getAttribute("id")) != null ? _a2 : "").startsWith("vtable");
-    }
+    (element) => element.tagName === "TABLE" && (element.getAttribute("id") ?? "").startsWith("vtable")
   );
   if (tables.length === 0) {
     return { status: "unavailable", kind, reason: "substitution-vtable-tables-missing" };
@@ -1244,7 +1219,7 @@ function parseOwnSubstitutionTables(root) {
   }
   const tablesByDate = /* @__PURE__ */ new Map();
   for (const table of tables) {
-    const tableId = (_a = table.getAttribute("id")) != null ? _a : "";
+    const tableId = table.getAttribute("id") ?? "";
     const date = normalizeSubstitutionDate(tableId.slice("vtable".length));
     if (!date || !expectedDates.has(date) || tablesByDate.has(date)) {
       return { status: "invalid", kind, reason: "unexpected-html-structure" };
@@ -1261,10 +1236,10 @@ function parseOwnSubstitutionTables(root) {
       return { status: "invalid", kind, reason: "unexpected-html-structure" };
     }
     const parsed = parseTable(table, date, false, false, true);
-    const headers = (_b = parsed.group.headers[0]) == null ? void 0 : _b.map((cell) => normalizeText(cell.text));
+    const headers = parsed.group.headers[0]?.map((cell) => normalizeText(cell.text));
     const tableRows = table.querySelectorAll("tr").filter((row) => row.closest("table") === table);
     const emptyMessageRows = tableRows.filter(isExplicitNoSubstitutionRow);
-    const isEmptySubstitutionDay = emptyMessageRows.length === 1 && parsed.records.length === 1 && ((_c = parsed.records[0]) == null ? void 0 : _c.fields.length) === 1;
+    const isEmptySubstitutionDay = emptyMessageRows.length === 1 && parsed.records.length === 1 && parsed.records[0]?.fields.length === 1;
     if (!parsed.confirmedStructure || parsed.group.headers.length !== 1 || !headers || headers.length !== SUBSTITUTION_HEADERS.length || headers.some((header, index) => header !== SUBSTITUTION_HEADERS[index]) || tableRows.length !== parsed.group.headers.length + parsed.records.length || parsed.records.some((row) => row.fields.length !== SUBSTITUTION_HEADERS.length && !isEmptySubstitutionDay)) {
       return { status: "invalid", kind, reason: "unexpected-html-structure" };
     }
@@ -1273,16 +1248,13 @@ function parseOwnSubstitutionTables(root) {
     }
     const duplicateCounts = /* @__PURE__ */ new Map();
     for (const row of parsed.records) {
-      const columns = row.fields.map((field, columnIndex) => {
-        var _a2;
-        return {
-          header: (_a2 = SUBSTITUTION_HEADERS[columnIndex]) != null ? _a2 : "",
-          value: normalizeText(field.text)
-        };
-      });
+      const columns = row.fields.map((field, columnIndex) => ({
+        header: SUBSTITUTION_HEADERS[columnIndex] ?? "",
+        value: normalizeText(field.text)
+      }));
       const fields = sanitizeJsonFields({ portalDate: date, columns });
       const identity = hashId({ portalDate: date, fields });
-      const occurrence = (_d = duplicateCounts.get(identity)) != null ? _d : 0;
+      const occurrence = duplicateCounts.get(identity) ?? 0;
       duplicateCounts.set(identity, occurrence + 1);
       const safeColumns = fields.columns;
       if (!Array.isArray(safeColumns) || safeColumns.length !== SUBSTITUTION_HEADERS.length || safeColumns.some(
@@ -1337,14 +1309,13 @@ function parseSubstitutionDates(root) {
 }
 function toFileJsonRecords(rows) {
   return rows.map((row) => {
-    var _a;
     const fileId = row.attributes["data-id"];
     const fields = { recordType: "file" };
     if (fileId && /^\d+$/u.test(fileId)) {
       fields.fileId = fileId;
     }
     for (const cell of row.fields) {
-      const field = fileFieldForHeader((_a = cell.header) != null ? _a : "");
+      const field = fileFieldForHeader(cell.header ?? "");
       if (field && cell.text) {
         fields[field] = cell.text;
       }
@@ -1422,8 +1393,7 @@ function parseFileFolderRecords(root) {
   return records;
 }
 function findFolderChild(folder, selector) {
-  var _a;
-  return (_a = folder.querySelectorAll(selector).find((element) => element.closest(".folder") === folder)) != null ? _a : null;
+  return folder.querySelectorAll(selector).find((element) => element.closest(".folder") === folder) ?? null;
 }
 function parseSubfolderCount(value) {
   const match = /^(\d+)(?:\s+Ordner)?$/u.exec(value);
@@ -1438,7 +1408,6 @@ function normalizeSubstitutionDate(value) {
   return isPortalDate(normalized) ? normalized : null;
 }
 function isPortalDate(value) {
-  var _a;
   const match = /^(\d{2})\.(\d{2})\.(\d{4})$/u.exec(value);
   if (!match) {
     return false;
@@ -1447,7 +1416,7 @@ function isPortalDate(value) {
   const month = Number(match[2]);
   const year = Number(match[3]);
   const daysInMonth = [31, isLeapYear(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return month >= 1 && month <= 12 && day >= 1 && day <= ((_a = daysInMonth[month - 1]) != null ? _a : 0);
+  return month >= 1 && month <= 12 && day >= 1 && day <= (daysInMonth[month - 1] ?? 0);
 }
 function isLeapYear(year) {
   return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
@@ -1474,16 +1443,12 @@ function htmlSpec(kind) {
   return null;
 }
 function tablesInSections(root, sectionIds) {
-  var _a;
-  const sections = allElements(root).filter((element) => {
-    var _a2;
-    return sectionIds.includes((_a2 = element.getAttribute("id")) != null ? _a2 : "");
-  });
+  const sections = allElements(root).filter((element) => sectionIds.includes(element.getAttribute("id") ?? ""));
   const result = [];
   for (const section of sections) {
     for (const table of tablesWithin(section)) {
       if (nearestSection(table, sectionIds) === section) {
-        result.push({ section: (_a = section.getAttribute("id")) != null ? _a : "", table });
+        result.push({ section: section.getAttribute("id") ?? "", table });
       }
     }
   }
@@ -1506,10 +1471,9 @@ function isNestedTable(table, section) {
   return false;
 }
 function nearestSection(element, sectionIds) {
-  var _a;
   let current = element;
   while (current) {
-    if (sectionIds.includes((_a = current.getAttribute("id")) != null ? _a : "")) {
+    if (sectionIds.includes(current.getAttribute("id") ?? "")) {
       return current;
     }
     current = current.parentNode;
@@ -1517,7 +1481,6 @@ function nearestSection(element, sectionIds) {
   return null;
 }
 function parseTable(table, section, printableOnly, includeLessonDetails, omitUrls) {
-  var _a;
   const rows = table.querySelectorAll("tr").filter((row) => row.closest("table") === table);
   const headerRows = [];
   const dataRows = [];
@@ -1527,7 +1490,7 @@ function parseTable(table, section, printableOnly, includeLessonDetails, omitUrl
     if (!cells.length) {
       continue;
     }
-    const isInHead = ((_a = row.closest("thead")) == null ? void 0 : _a.closest("table")) === table;
+    const isInHead = row.closest("thead")?.closest("table") === table;
     const isLeadingHeader = !encounteredData && cells.every((cell) => cell.tagName === "TH");
     if (isInHead || isLeadingHeader) {
       headerRows.push(row);
@@ -1544,10 +1507,7 @@ function parseTable(table, section, printableOnly, includeLessonDetails, omitUrl
   const primaryHeaders = headers.length === 1 ? headers[0].map((cell) => cell.text) : [];
   const records = dataRows.map((row) => {
     const cells = row.querySelectorAll(":scope > th, :scope > td").map((cell) => parseCell(cell, omitUrls));
-    const fields = cells.map((cell, index) => {
-      var _a2;
-      return { ...cell, header: (_a2 = primaryHeaders[index]) != null ? _a2 : null };
-    });
+    const fields = cells.map((cell, index) => ({ ...cell, header: primaryHeaders[index] ?? null }));
     const rowAttributes = sanitizeAttributes(row.attributes, omitUrls);
     const dataId = row.getAttribute("data-id");
     const safeAttributes = omitUrls ? {
@@ -1599,7 +1559,6 @@ function parseCell(cell, omitUrls) {
   };
 }
 function getVisibleCellText(cell) {
-  var _a;
   if (isHiddenElement(cell)) {
     return "";
   }
@@ -1608,7 +1567,7 @@ function getVisibleCellText(cell) {
     hidden.remove();
   }
   for (const styled of visibleCell.querySelectorAll("[style]")) {
-    const style = (_a = styled.getAttribute("style")) != null ? _a : "";
+    const style = styled.getAttribute("style") ?? "";
     if (/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)(?:\s*!important)?\s*(?:;|$)/iu.test(style)) {
       styled.remove();
     }
@@ -1616,8 +1575,7 @@ function getVisibleCellText(cell) {
   return visibleCell.text;
 }
 function isHiddenElement(element) {
-  var _a;
-  const style = (_a = element.getAttribute("style")) != null ? _a : "";
+  const style = element.getAttribute("style") ?? "";
   return element.hasAttribute("hidden") || element.getAttribute("aria-hidden") === "true" || element.classList.contains("hidden") || element.classList.contains("hidden_encoded") || /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)(?:\s*!important)?\s*(?:;|$)/iu.test(style);
 }
 function hasHiddenAncestor(element, boundary) {
@@ -1685,7 +1643,7 @@ function getLessonMarkers(row) {
   );
 }
 function isSafeExplicitId(value) {
-  if (!(value == null ? void 0 : value.trim()) || value.includes("?") || value.includes("#") || hasControlCharacters(value)) {
+  if (!value?.trim() || value.includes("?") || value.includes("#") || hasControlCharacters(value)) {
     return false;
   }
   return !/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(value) && !/(?:session|sess(?:ion)?id|sid|token|cookie|csrf|auth|secret|password|credential|ticket)/iu.test(value);
@@ -1767,20 +1725,13 @@ function hasLoginRequiredContent(root) {
     return true;
   }
   return root.querySelectorAll("form").some((form) => {
-    var _a;
     const inputs = form.querySelectorAll("input");
-    const names = inputs.map((input) => {
-      var _a2, _b;
-      return (_b = (_a2 = input.getAttribute("name")) == null ? void 0 : _a2.toLowerCase()) != null ? _b : "";
-    });
+    const names = inputs.map((input) => input.getAttribute("name")?.toLowerCase() ?? "");
     const hasUser = names.some((name) => ["user", "user2", "username", "login"].includes(name));
     const hasPassword = inputs.some(
-      (input) => {
-        var _a2, _b;
-        return ((_a2 = input.getAttribute("type")) == null ? void 0 : _a2.toLowerCase()) === "password" || ((_b = input.getAttribute("name")) == null ? void 0 : _b.toLowerCase()) === "password";
-      }
+      (input) => input.getAttribute("type")?.toLowerCase() === "password" || input.getAttribute("name")?.toLowerCase() === "password"
     );
-    return hasPassword && (hasUser || /login|anmeld/i.test((_a = form.getAttribute("action")) != null ? _a : ""));
+    return hasPassword && (hasUser || /login|anmeld/i.test(form.getAttribute("action") ?? ""));
   });
 }
 function hasPermissionDenial(text) {

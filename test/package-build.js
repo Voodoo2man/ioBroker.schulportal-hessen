@@ -6,7 +6,11 @@ const { getPortalDateWindow } = require('../build/lib/portal-dates');
 const originalLoad = Module._load;
 Module._load = function (request, ...args) {
 	if (request === '@iobroker/adapter-core') {
-		return { Adapter: class { on() {} } };
+		return {
+			Adapter: class {
+				on() {}
+			},
+		};
 	}
 	return originalLoad.call(this, request, ...args);
 };
@@ -54,9 +58,7 @@ function makeAdapter() {
 		const endkey = params?.endkey ?? '\uffff';
 		const rows = [...objects].flatMap(([id, object]) => {
 			const fullId = `${adapter.namespace}.${id}`;
-			return fullId >= startkey && fullId <= endkey
-				? [{ id: fullId, value: { ...object, _id: fullId } }]
-				: [];
+			return fullId >= startkey && fullId <= endkey ? [{ id: fullId, value: { ...object, _id: fullId } }] : [];
 		});
 		return { rows };
 	};
@@ -109,20 +111,23 @@ describe('built substitution runtime', () => {
 		await adapter.extendObjectAsync('substitutions.2026-11-13.portal-record.subject', {
 			common: { name: 'Music subject', custom: { 'test.0': { enabled: false } } },
 		});
+		// Simulate retained adapter-generated legacy objects, including their original ownership metadata.
+		const oldMathRecord = objects.get('substitutions.2026-11-12.portal-record');
+		const oldMathSubject = objects.get('substitutions.2026-11-12.portal-record.subject');
 		await commit(forNov12);
 
 		const row12SourceId = createHash('sha256').update(records[0].id).digest('hex');
 		const staleRecordId = 'substitutions.2026-11-12.portal-record';
 		const staleRecord = objects.get(staleRecordId);
 		objects.set(staleRecordId, {
-			...(staleRecord ?? { type: 'channel', common: {}, native: {} }),
+			...(staleRecord ?? oldMathRecord),
 			_id: staleRecordId,
 			common: { ...staleRecord?.common, name: 'Old Math slot' },
 		});
 		const staleSubjectId = `${staleRecordId}.subject`;
 		const staleSubject = objects.get(staleSubjectId);
 		objects.set(staleSubjectId, {
-			...(staleSubject ?? { type: 'state', common: {}, native: {} }),
+			...(staleSubject ?? oldMathSubject),
 			_id: staleSubjectId,
 			common: { ...staleSubject?.common, name: 'Old Math subject', custom: { 'test.0': { enabled: true } } },
 		});
@@ -167,7 +172,9 @@ describe('built substitution runtime', () => {
 		expect(objects.get('substitutions.today.portal-record.subject')?.common.custom).to.deep.equal({
 			'test.0': { enabled: false },
 		});
-		expect(objects.get('substitutions.2026-11-12.portal-record.subject')?.common.name).to.equal('Latest Math subject');
+		expect(objects.get('substitutions.2026-11-12.portal-record.subject')?.common.name).to.equal(
+			'Latest Math subject',
+		);
 		expect(objects.get('substitutions.2026-11-12.portal-record.subject')?.common.custom).to.deep.equal({
 			'test.0': { enabled: false },
 		});
@@ -227,7 +234,9 @@ describe('built substitution runtime', () => {
 
 		expect(states.get('substitutions.pendingRecordFieldMetadata')?.val).to.equal('{}');
 		expect(objects.get('substitutions.today.portal-record')?.common.name).to.equal('User updated Music slot');
-		expect(objects.get('substitutions.today.portal-record.subject')?.common.name).to.equal('User updated Music subject');
+		expect(objects.get('substitutions.today.portal-record.subject')?.common.name).to.equal(
+			'User updated Music subject',
+		);
 		expect(objects.get('substitutions.today.portal-record.subject')?.common.custom).to.deep.equal({
 			'test.0': { enabled: 'new' },
 		});

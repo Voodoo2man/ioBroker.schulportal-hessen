@@ -12,7 +12,7 @@ import { getPortalDateWindow, type PortalDateWindow } from './portal-dates';
 import type { PortalResourceKind, PortalResourceRequest } from './portal-data-requests';
 import { createPortalResourceRequests } from './portal-data-requests';
 import { formatInvalidTimetableDiagnostic, formatOversizedResponseDiagnostic } from './portal-diagnostics';
-import { PortalSession, PortalSessionError } from './portal-session';
+import { isRejectedAuthentication, PortalSession, PortalSessionError } from './portal-session';
 import { fetchSchoolOptions, searchSchoolOptions, type SchoolOption } from './portal-school-directory';
 import { RefreshCoordinator } from './refresh-coordinator';
 import {
@@ -1046,6 +1046,10 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 	private activeRefresh: Promise<void> | null = null;
 	private schoolOptionsCache: { expiresAt: number; options: SchoolOption[] } | null = null;
 	private schoolOptionsPromise: Promise<SchoolOption[]> | null = null;
+	private readonly schoolSearchAbort = new AbortController();
+	private authFailure: { kind: 'loginRejected' | 'credentialUnavailable'; since: number; count: number } | null =
+		null;
+	private nextAuthAttemptAt = 0;
 	private portalRefreshEnabled = false;
 	private unloading = false;
 
@@ -1063,28 +1067,110 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 	}
 
 	private onMessage(message: ioBroker.Message): void {
-		if (message.command !== 'searchSchools' || !message.callback) {
+		if (this.unloading || !message.callback) {
+			return;
+		}
+		if (message.command === 'getHealth') {
+			this.sendTo(message.from, message.command, this.getHealth(), message.callback);
+			return;
+		}
+		if (message.command !== 'searchSchools') {
 			return;
 		}
 		const callback = message.callback;
-		const payload = message.message;
-		const query =
-			typeof payload === 'object' && payload !== null ? (payload as { query?: unknown }).query : undefined;
+		const payload =
+			typeof message.message === 'object' && message.message !== null
+				? (message.message as { query?: unknown; selectedSchoolId?: unknown })
+				: {};
+		const query = payload.query;
+		const selectedId =
+			typeof payload.selectedSchoolId === 'string' ? payload.selectedSchoolId : this.config.schoolId;
+		const fallback = (): SchoolOption[] =>
+			searchSchoolOptions(this.schoolOptionsCache?.options ?? [], '', selectedId);
 		this.log.debug(
 			`Admin requested school search (query length: ${typeof query === 'string' ? query.trim().length : 0}).`,
 		);
 		void this.getSchoolOptions()
 			.then(options => {
-				const matches = searchSchoolOptions(options, query);
+				if (this.unloading) {
+					return [];
+				}
+				const matches = searchSchoolOptions(options, query, selectedId);
 				this.log.debug(`School directory search returned ${matches.length} result(s).`);
 				return matches;
 			})
 			.catch(() => {
-				this.log.warn('Unable to complete the public Schulportal school search.');
-				return [];
+				if (!this.unloading) {
+					this.log.warn('Unable to complete the public Schulportal school search.');
+				}
+				return fallback();
 			})
-			.then(matches => this.sendTo(message.from, message.command, matches, callback))
-			.catch(() => this.log.warn('Unable to send the school search response.'));
+			.then(matches => {
+				if (!this.unloading) {
+					this.sendTo(message.from, message.command, matches, callback);
+				}
+			})
+			.catch(() => {
+				if (!this.unloading) {
+					this.log.warn('Unable to send the school search response.');
+				}
+			});
+	}
+
+	private recordAuthFailure(kind: 'loginRejected' | 'credentialUnavailable'): void {
+		const now = Date.now();
+		if (this.authFailure?.kind !== kind) {
+			this.authFailure = { kind, since: now, count: 1 };
+		} else {
+			this.authFailure.count++;
+		}
+		if (kind === 'loginRejected' && this.authFailure.count >= 2) {
+			this.nextAuthAttemptAt = now + Math.min(15 * 60_000, 60_000 * 2 ** Math.min(this.authFailure.count - 2, 4));
+		}
+	}
+
+	private clearAuthFailure(): void {
+		this.authFailure = null;
+		this.nextAuthAttemptAt = 0;
+	}
+
+	private getHealth(): {
+		findings: {
+			check: string;
+			severity: 'error';
+			lens: 'config';
+			title: { en: string; de: string };
+			message: { en: string; de: string };
+		}[];
+	} {
+		const failure = this.authFailure;
+		if (
+			!failure ||
+			Date.now() - failure.since < 60_000 ||
+			(failure.kind === 'loginRejected' && failure.count < 2)
+		) {
+			return { findings: [] };
+		}
+		return {
+			findings: [
+				{
+					check: failure.kind,
+					severity: 'error',
+					lens: 'config',
+					title: { en: 'Schulportal authentication', de: 'Schulportal-Anmeldung' },
+					message:
+						failure.kind === 'loginRejected'
+							? {
+									en: 'The Schulportal repeatedly rejected authentication. Verify the configured account and school.',
+									de: 'Das Schulportal hat die Anmeldung wiederholt abgelehnt. Bitte das konfigurierte Konto und die Schule prüfen.',
+								}
+							: {
+									en: 'The configured credential is missing or invalid. Check the instance configuration.',
+									de: 'Die konfigurierte Zugangsinformation fehlt oder ist ungültig. Bitte die Instanzkonfiguration prüfen.',
+								},
+				},
+			],
+		};
 	}
 
 	private async getSchoolOptions(): Promise<SchoolOption[]> {
@@ -1095,8 +1181,10 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			return this.schoolOptionsPromise;
 		}
 
-		const request = fetchSchoolOptions().then(options => {
-			this.schoolOptionsCache = { expiresAt: Date.now() + SCHOOL_OPTIONS_CACHE_MS, options };
+		const request = fetchSchoolOptions(fetch, this.schoolSearchAbort.signal).then(options => {
+			if (!this.unloading) {
+				this.schoolOptionsCache = { expiresAt: Date.now() + SCHOOL_OPTIONS_CACHE_MS, options };
+			}
 			return options;
 		});
 		this.schoolOptionsPromise = request;
@@ -1127,7 +1215,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			if (this.unloading) {
 				return;
 			}
-			this.subscribeStates(REFRESH_STATE);
+			await this.subscribeStatesAsync(REFRESH_STATE);
 			if (recoverableSchoolSearchConfig) {
 				const code = configErrors.includes(RECOVERABLE_SCHOOL_ID_ERROR)
 					? 'invalid-school-id'
@@ -1179,12 +1267,14 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 
 	/**
 	 * Keep account provenance in object native metadata, never in a public state or the logs.
-t *
-
+	 *
 	 * @param username Resolved login, if currently available.
 	 */
 	private async reconcileAccountIdentity(username?: string): Promise<void> {
 		const object = await this.getObjectAsync(ACCOUNT_PROVENANCE_OBJECT);
+		if (this.unloading) {
+			return;
+		}
 		if (object?.type !== 'channel') {
 			throw new Error('Missing account provenance object');
 		}
@@ -1202,7 +1292,11 @@ t *
 		const login = username === undefined ? undefined : fingerprint(config, username);
 		const changed = !previous || previous.config !== config || (login !== undefined && previous.login !== login);
 		if (changed) {
+			this.clearAuthFailure();
 			await this.invalidateAccountValues();
+		}
+		if (this.unloading) {
+			return;
 		}
 		await this.extendObjectAsync(ACCOUNT_PROVENANCE_OBJECT, {
 			native: {
@@ -1217,6 +1311,9 @@ t *
 		const { rows } = await this.getObjectListAsync({ startkey: prefix, endkey: `${prefix}\uffff` });
 		const objects = new Map(rows.map(row => [row.id, row.value]));
 		for (const { id, value: object } of rows) {
+			if (this.unloading) {
+				return;
+			}
 			if (object.type !== 'state' || !id.startsWith(prefix)) {
 				continue;
 			}
@@ -1373,7 +1470,7 @@ t *
 	}
 
 	private async ensureChannel(id: string, name: string): Promise<void> {
-		await this.ensureObject(id, { type: 'channel', common: { name }, native: {} });
+		await this.ensureObject(id, { type: 'channel', common: { name }, native: { portalGeneratedChannel: true } });
 	}
 
 	private async ensureChildChannel(id: string, name: string, legacyObjectId?: string): Promise<void> {
@@ -1396,6 +1493,9 @@ t *
 			return;
 		}
 
+		if (!this.isOwnedChildChannel(id, existing)) {
+			throw new Error('Unowned student channel collision');
+		}
 		const updatedName = getGeneratedObjectNameUpdate(
 			existing.common.name,
 			existing.native?.portalChildDisplayName,
@@ -1458,6 +1558,42 @@ t *
 
 	private async setAckState(id: string, value: string | number | boolean): Promise<void> {
 		await this.setStateAsync(id, { val: value, ack: true });
+	}
+
+	private isOwnedChildChannel(id: string, object: ioBroker.Object | null | undefined): boolean {
+		return (
+			object?.type === 'channel' &&
+			object._id === `${this.namespace}.${id}` &&
+			typeof object.native?.portalChildDisplayName === 'string'
+		);
+	}
+
+	private isOwnedPortalObject(fullId: string, object: ioBroker.Object): boolean {
+		return (
+			object._id === fullId &&
+			(object.from === `system.adapter.${this.namespace}` ||
+				object.native?.portalGeneratedChannel === true ||
+				object.native?.portalGeneratedState === true ||
+				typeof object.native?.portalChildDisplayName === 'string' ||
+				typeof object.native?.portalRecordDisplayName === 'string' ||
+				typeof object.native?.portalRecordFieldDisplayName === 'string')
+		);
+	}
+
+	private async deleteOwnedPortalTree(id: string, childRoot = false): Promise<void> {
+		const root = await this.getObjectAsync(id);
+		if (!root) {
+			return;
+		}
+		const fullId = `${this.namespace}.${id}`;
+		if (childRoot ? !this.isOwnedChildChannel(id, root) : !this.isOwnedPortalObject(fullId, root)) {
+			return;
+		}
+		const { rows } = await this.getObjectListAsync({ startkey: fullId, endkey: `${fullId}.\uffff` });
+		if (rows.some(row => row.id.startsWith(`${fullId}.`) && !this.isOwnedPortalObject(row.id, row.value))) {
+			throw new Error('Portal object contains unowned descendants');
+		}
+		await this.deleteObjectPreservingCustom(id, { recursive: true });
 	}
 
 	private async deleteObjectPreservingCustom(id: string, options?: ioBroker.DelObjectOptions): Promise<void> {
@@ -1574,15 +1710,21 @@ t *
 			if (this.unloading) {
 				return { connected: false, degraded: false, updated: false, lastError: '' };
 			}
-			if (
-				typeof credentials.values.login !== 'string' ||
-				credentials.values.login.length === 0 ||
-				typeof credentials.values.password !== 'string' ||
-				credentials.values.password.length === 0
-			) {
+			if (typeof credentials.values.login !== 'string' || credentials.values.login.length === 0) {
 				throw new CredentialUnavailableError();
 			}
+			// Resolve the current account before evaluating authentication backoff, even if its password is missing.
 			await this.reconcileAccountIdentity(credentials.values.login);
+			if (this.unloading) {
+				return { connected: false, degraded: false, updated: false, lastError: '' };
+			}
+			if (typeof credentials.values.password !== 'string' || credentials.values.password.length === 0) {
+				throw new CredentialUnavailableError();
+			}
+			if (Date.now() < this.nextAuthAttemptAt) {
+				await this.markAccountUnavailable('authentication-error', 'authentication-backoff');
+				return { connected: false, degraded: true, updated: false, lastError: 'authentication-backoff' };
+			}
 			session = new PortalSession({
 				schoolId: this.config.schoolId,
 				username: credentials.values.login,
@@ -1592,11 +1734,30 @@ t *
 					return timer === undefined ? undefined : () => this.clearTimeout(timer);
 				},
 			});
-		} catch {
+		} catch (error) {
+			if (!this.unloading) {
+				// A temporary credentials-store error alone is not proof of invalid configuration.
+				let unusable =
+					error instanceof CredentialUnavailableError ||
+					(error instanceof PortalSessionError && error.code === 'invalid-config');
+				if (!unusable) {
+					try {
+						unusable = (await this.getForeignObjectAsync(this.config.credentialId)) === null;
+					} catch {
+						// A failed object-store lookup cannot establish that the credential is missing.
+					}
+				}
+				if (unusable && !this.unloading) {
+					this.recordAuthFailure('credentialUnavailable');
+				}
+			}
 			await this.markAccountUnavailable('credential-unavailable');
 			return { connected: false, degraded: true, updated: false, lastError: 'credential-unavailable' };
 		}
 
+		if (this.authFailure?.kind === 'credentialUnavailable') {
+			this.clearAuthFailure();
+		}
 		this.activeSessions.add(session);
 		try {
 			await session.authenticate();
@@ -1624,6 +1785,7 @@ t *
 			if (this.unloading) {
 				return { connected: true, degraded, updated: successfulResources > 0, lastError };
 			}
+			this.clearAuthFailure();
 			const updated = successfulResources > 0;
 			if (updated) {
 				await this.setAckState(ROOT_LAST_UPDATE_STATE, Date.now());
@@ -1634,8 +1796,15 @@ t *
 		} catch (error) {
 			const portalError = error instanceof PortalSessionError ? error : undefined;
 			const code = portalError?.code ?? 'internal-error';
+			if (!this.unloading && isRejectedAuthentication(error)) {
+				this.recordAuthFailure('loginRejected');
+			} else if (!this.unloading) {
+				this.clearAuthFailure();
+			}
 			const status =
-				code === 'authentication-failed' || code === 'handshake-failed' ? 'authentication-error' : code;
+				code === 'authentication-failed' || code === 'handshake-failed' || code === 'session-lost'
+					? 'authentication-error'
+					: code;
 			const httpStatus =
 				portalError?.httpStatus &&
 				Number.isInteger(portalError.httpStatus) &&
@@ -1675,6 +1844,9 @@ t *
 		const base = getResourceBase(resource);
 		try {
 			const response = await read();
+			if (response.classification === 'session-expired') {
+				throw new PortalSessionError('session-lost');
+			}
 			if (response.classification !== 'success') {
 				const diagnosticCode =
 					typeof response.diagnosticCode === 'string' && /^[a-z0-9-]{1,96}$/u.test(response.diagnosticCode)
@@ -1802,6 +1974,14 @@ t *
 			await this.setAckState(`${base}.lastUpdate`, updatedAt);
 			return { success: true, degraded: cleanupPendingAny, status };
 		} catch (error) {
+			if (
+				error instanceof PortalSessionError &&
+				(error.code === 'authentication-failed' ||
+					error.code === 'session-lost' ||
+					error.code === 'handshake-failed')
+			) {
+				throw error;
+			}
 			const status =
 				error instanceof PortalSessionError
 					? error.diagnosticCode
@@ -2283,7 +2463,7 @@ t *
 					continue;
 				}
 				try {
-					await this.deleteObjectPreservingCustom(`${childBase}.${oldPath}`, { recursive: true });
+					await this.deleteOwnedPortalTree(`${childBase}.${oldPath}`, true);
 				} catch {
 					remainingPaths.push(oldPath);
 					failedCleanup.add(child.id);
@@ -2292,7 +2472,7 @@ t *
 
 			if (!currentChildIds.has(child.id) && remainingPaths.length === 0) {
 				try {
-					await this.deleteObjectPreservingCustom(`${childBase}.${childPath}`, { recursive: true });
+					await this.deleteOwnedPortalTree(`${childBase}.${childPath}`, true);
 					mapping.delete(child.id);
 					pendingPaths.delete(child.id);
 					continue;
@@ -2414,7 +2594,7 @@ t *
 			pathReservations.set(`reserved:${path}`, { ownerId: `reserved:${path}`, path, fixed: true });
 		}
 		const addPathReservation = async (sourceId: string, path: string): Promise<void> => {
-			if (await this.getObjectAsync(`${base}.${path}`)) {
+			if (this.isOwnedChildChannel(`${base}.${path}`, await this.getObjectAsync(`${base}.${path}`))) {
 				pathReservations.set(`${sourceId}:${path}`, { ownerId: sourceId, path });
 			}
 		};
@@ -2540,7 +2720,7 @@ t *
 				const failedSectionDeletions: string[] = [];
 				for (const section of sectionPlan.staleIds) {
 					try {
-						await this.deleteObjectPreservingCustom(`${lessonsBase}.${section}`, { recursive: true });
+						await this.deleteOwnedPortalTree(`${lessonsBase}.${section}`);
 					} catch {
 						failedSectionDeletions.push(section);
 					}
@@ -2578,14 +2758,17 @@ t *
 				oldPaths.add(mappedPath);
 			} else if (
 				(previousIds.includes(sourceId) || childIds.has(sourceId)) &&
-				(await this.getObjectAsync(`${base}.${sourceId}`))
+				this.isOwnedChildChannel(`${base}.${sourceId}`, await this.getObjectAsync(`${base}.${sourceId}`))
 			) {
 				oldPaths.add(sourceId);
 			}
 
 			const pendingForSource: string[] = [];
 			for (const oldPath of oldPaths) {
-				if (oldPath === currentPath || !(await this.getObjectAsync(`${base}.${oldPath}`))) {
+				if (
+					oldPath === currentPath ||
+					!this.isOwnedChildChannel(`${base}.${oldPath}`, await this.getObjectAsync(`${base}.${oldPath}`))
+				) {
 					continue;
 				}
 				const oldChildBase = `${base}.${oldPath}`;
@@ -2596,7 +2779,7 @@ t *
 					pendingForSource.push(oldPath);
 					for (const suffix of ['info', 'lessons']) {
 						try {
-							await this.deleteObjectPreservingCustom(`${oldChildBase}.${suffix}`, { recursive: true });
+							await this.deleteOwnedPortalTree(`${oldChildBase}.${suffix}`);
 						} catch {
 							cleanupPending = true;
 						}
@@ -2604,7 +2787,7 @@ t *
 					continue;
 				}
 				try {
-					await this.deleteObjectPreservingCustom(oldChildBase, { recursive: true });
+					await this.deleteOwnedPortalTree(oldChildBase, true);
 				} catch {
 					pendingForSource.push(oldPath);
 					cleanupPending = true;
@@ -3559,7 +3742,7 @@ t *
 				continue;
 			}
 			try {
-				await this.deleteObjectPreservingCustom(`${base}.${date}`, { recursive: true });
+				await this.deleteOwnedPortalTree(`${base}.${date}`);
 			} catch {
 				failedDeletions.push(date);
 			}
@@ -3707,6 +3890,7 @@ t *
 
 	private async onUnload(callback: () => void): Promise<void> {
 		this.unloading = true;
+		this.schoolSearchAbort.abort();
 		this.cancelRefreshTimer();
 		for (const session of this.activeSessions) {
 			session.close();

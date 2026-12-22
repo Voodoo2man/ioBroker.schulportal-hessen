@@ -23,7 +23,7 @@ __export(portal_diagnostics_exports, {
 });
 module.exports = __toCommonJS(portal_diagnostics_exports);
 function getSafeContentType(contentType) {
-  const mediaType = contentType == null ? void 0 : contentType.split(";", 1)[0].trim().toLowerCase();
+  const mediaType = contentType?.split(";", 1)[0].trim().toLowerCase();
   if (!mediaType) {
     return "missing";
   }
@@ -45,24 +45,22 @@ function getSafeContentType(contentType) {
   return "other";
 }
 function formatOversizedResponseDiagnostic(response) {
-  var _a, _b, _c;
   const size = response.responseSizeDiagnostic;
   return [
     `http=${response.status}`,
     `content-type=${getSafeContentType(response.contentType)}`,
-    `limit-bytes=${(_a = size == null ? void 0 : size.limitBytes) != null ? _a : "unknown"}`,
-    `declared-content-length=${(_b = size == null ? void 0 : size.declaredContentLength) != null ? _b : "unavailable"}`,
-    `streaming-exceeded-limit=${(size == null ? void 0 : size.streamingExceededLimit) === true}`,
-    `prefix-classification=${(_c = size == null ? void 0 : size.prefixClassification) != null ? _c : "not-inspected"}`
+    `limit-bytes=${size?.limitBytes ?? "unknown"}`,
+    `declared-content-length=${size?.declaredContentLength ?? "unavailable"}`,
+    `streaming-exceeded-limit=${size?.streamingExceededLimit === true}`,
+    `prefix-classification=${size?.prefixClassification ?? "not-inspected"}`
   ].join("; ");
 }
 function formatInvalidTimetableDiagnostic(response) {
-  var _a;
   return [
     "reason=timetable-sections-missing-with-tables",
     `http=${response.status}`,
     `content-type=${getSafeContentType(response.contentType)}`,
-    `body-bytes=${(_a = response.bodyByteLength) != null ? _a : response.body.byteLength}`
+    `body-bytes=${response.bodyByteLength ?? response.body.byteLength}`
   ].join("; ");
 }
 // Annotate the CommonJS export names for ESM import in node:

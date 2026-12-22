@@ -119,6 +119,7 @@
     "type": "misc-data",
     "compact": true,
     "messagebox": true,
+    "supportedMessages": { "custom": true, "health": true },
     "connectionType": "cloud",
     "dataSource": "poll",
     "adminUI": {

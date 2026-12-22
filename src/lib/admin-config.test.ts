@@ -13,6 +13,7 @@ describe('Admin school selection', () => {
 		expect(config.items.schoolId.command).to.equal('searchSchools');
 		expect(config.items.schoolId.manual).to.equal(false);
 		expect(config.items.schoolId.jsonData).to.include('${data.schoolSearch}');
+		expect(config.items.schoolId.jsonData).to.include('${data.schoolId}');
 		expect(config.items.schoolId.alsoDependsOn).to.deep.equal(['schoolSearch']);
 	});
 });

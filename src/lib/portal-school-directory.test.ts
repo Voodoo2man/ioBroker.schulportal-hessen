@@ -43,6 +43,9 @@ describe('portal school directory', () => {
 		];
 		expect(searchSchoolOptions(options, 'beispiel schule')).to.deep.equal(options.slice(0, 2));
 		expect(searchSchoolOptions(options, '5202')).to.deep.equal([options[1]]);
+		expect(searchSchoolOptions(options, '', '5202')).to.deep.equal([options[1]]);
+		expect(searchSchoolOptions(options, 'Andere', '5202')).to.deep.equal([options[1], options[2]]);
+		expect(searchSchoolOptions([], '', '5202')).to.deep.equal([{ value: '5202', label: '5202' }]);
 		expect(searchSchoolOptions(options, 'BEISPIELSTADT')).to.deep.equal(options.slice(0, 2));
 		expect(
 			searchSchoolOptions([{ value: '5205', label: 'Schule — Groß-Gerau (5205)' }], 'gross gerau'),
@@ -74,6 +77,24 @@ describe('portal school directory', () => {
 		expect(new Headers(request?.headers).get('authorization')).to.equal(null);
 		expect(new Headers(request?.headers).get('cookie')).to.equal(null);
 		expect(options.map(option => option.value)).to.deep.equal(['5202', '5203']);
+	});
+
+	it('propagates lifecycle cancellation to the directory transport', async () => {
+		const controller = new AbortController();
+		let requestSignal: AbortSignal | undefined;
+		const pending = fetchSchoolOptions(
+			(_input, init) =>
+				new Promise((_resolve, reject) => {
+					requestSignal = init?.signal ?? undefined;
+					requestSignal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+						once: true,
+					});
+				}),
+			controller.signal,
+		);
+		controller.abort();
+		await expectSchoolDirectoryError(pending);
+		expect(requestSignal?.aborted).to.equal(true);
 	});
 
 	it('rejects malformed directory responses and HTTP failures', async () => {

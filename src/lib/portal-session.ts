@@ -165,6 +165,7 @@ export type PortalSessionErrorCode =
 	| 'timeout'
 	| 'network-error'
 	| 'authentication-failed'
+	| 'session-lost'
 	| 'handshake-failed'
 	| 'decode-failed'
 	| 'closed';
@@ -206,6 +207,7 @@ const ERROR_MESSAGES: Record<PortalSessionErrorCode, string> = {
 	timeout: 'Portal request timed out.',
 	'network-error': 'Portal request failed.',
 	'authentication-failed': 'Portal authentication failed.',
+	'session-lost': 'Portal session could not be restored.',
 	'handshake-failed': 'Portal session handshake failed.',
 	'decode-failed': 'Portal response decoding failed.',
 	closed: 'Portal session is closed.',
@@ -228,6 +230,24 @@ export class PortalSessionError extends Error {
 		super(ERROR_MESSAGES[code]);
 		this.name = 'PortalSessionError';
 	}
+}
+
+/**
+ * Determine whether a login attempt was explicitly rejected, rather than a transient
+ * network, handshake, rate-limit or unexpected provider response.
+ *
+ * @param error Error from the authentication flow.
+ */
+export function isRejectedAuthentication(error: unknown): boolean {
+	return (
+		error instanceof PortalSessionError &&
+		error.code === 'authentication-failed' &&
+		(error.httpStatus === 401 ||
+			error.httpStatus === 403 ||
+			error.diagnosticCode === 'connect-session-missing-no-cookie' ||
+			error.diagnosticCode === 'connect-session-missing-cookie-sent' ||
+			error.diagnosticCode === 'start-login-redirect')
+	);
 }
 
 /**
@@ -1337,10 +1357,25 @@ export class PortalSession {
 
 		for (let attempt = 0; attempt < 2; attempt++) {
 			const result = await send();
-			if (result.classification !== 'session-expired' || attempt === 1) {
+			if (result.classification !== 'session-expired') {
 				return result;
 			}
-			await this.authenticateIfNeeded(this.generation === observedGeneration);
+			if (attempt === 1) {
+				this.close();
+				return result;
+			}
+			try {
+				await this.authenticateIfNeeded(this.generation === observedGeneration);
+			} catch (error) {
+				this.close();
+				if (error instanceof PortalSessionError) {
+					if (error.code === 'authentication-failed' || error.code === 'closed') {
+						throw error;
+					}
+					throw new PortalSessionError('session-lost', error.diagnosticCode, error.httpStatus);
+				}
+				throw new PortalSessionError('session-lost');
+			}
 			observedGeneration = this.generation;
 		}
 		return responseResult(401, 'session-expired');

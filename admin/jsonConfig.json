@@ -30,7 +30,7 @@
 			"type": "selectSendTo",
 			"label": "Select a matching school",
 			"command": "searchSchools",
-			"jsonData": "{\"query\":\"${data.schoolSearch}\"}",
+			"jsonData": "{\"query\":\"${data.schoolSearch}\",\"selectedSchoolId\":\"${data.schoolId}\"}",
 			"alsoDependsOn": ["schoolSearch"],
 			"noTranslation": true,
 			"manual": false,

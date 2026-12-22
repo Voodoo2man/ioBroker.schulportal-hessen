@@ -20,7 +20,8 @@ var portal_session_exports = {};
 __export(portal_session_exports, {
   PortalSession: () => PortalSession,
   PortalSessionError: () => PortalSessionError,
-  classifyPortalStatus: () => classifyPortalStatus
+  classifyPortalStatus: () => classifyPortalStatus,
+  isRejectedAuthentication: () => isRejectedAuthentication
 });
 module.exports = __toCommonJS(portal_session_exports);
 var import_node_crypto = require("node:crypto");
@@ -69,6 +70,7 @@ const ERROR_MESSAGES = {
   timeout: "Portal request timed out.",
   "network-error": "Portal request failed.",
   "authentication-failed": "Portal authentication failed.",
+  "session-lost": "Portal session could not be restored.",
   "handshake-failed": "Portal session handshake failed.",
   "decode-failed": "Portal response decoding failed.",
   closed: "Portal session is closed."
@@ -88,6 +90,12 @@ class PortalSessionError extends Error {
     this.httpStatus = httpStatus;
     this.name = "PortalSessionError";
   }
+  code;
+  diagnosticCode;
+  httpStatus;
+}
+function isRejectedAuthentication(error) {
+  return error instanceof PortalSessionError && error.code === "authentication-failed" && (error.httpStatus === 401 || error.httpStatus === 403 || error.diagnosticCode === "connect-session-missing-no-cookie" || error.diagnosticCode === "connect-session-missing-cookie-sent" || error.diagnosticCode === "start-login-redirect");
 }
 function classifyPortalStatus(status) {
   if (status >= 200 && status < 300) {
@@ -133,15 +141,15 @@ class PortalCookieJar {
   constructor(now) {
     this.now = now;
   }
+  now;
   cookies = /* @__PURE__ */ new Map();
   clear() {
     this.cookies.clear();
   }
   store(url, headers) {
-    var _a, _b;
     for (const header of getSetCookieValues(headers)) {
       const parts = header.split(";");
-      const pair = (_b = (_a = parts.shift()) == null ? void 0 : _a.trim()) != null ? _b : "";
+      const pair = parts.shift()?.trim() ?? "";
       const equalsIndex = pair.indexOf("=");
       if (equalsIndex < 1) {
         continue;
@@ -303,7 +311,6 @@ function getReadTarget(path) {
   return url;
 }
 function isSafeReadTarget(url) {
-  var _a, _b, _c, _d, _e;
   let pathname;
   try {
     pathname = decodeURIComponent(url.pathname).toLowerCase();
@@ -322,7 +329,7 @@ function isSafeReadTarget(url) {
     seenKeys.add(key);
   }
   const value = (key) => url.searchParams.get(key);
-  const action = (_b = (_a = value("a")) == null ? void 0 : _a.toLowerCase()) != null ? _b : null;
+  const action = value("a")?.toLowerCase() ?? null;
   switch (pathname) {
     case "/stundenplan.php": {
       const classId = value("k");
@@ -337,13 +344,13 @@ function isSafeReadTarget(url) {
       if (action !== null && action !== "export") {
         return false;
       }
-      const exportType = (_d = (_c = value("export")) == null ? void 0 : _c.toLowerCase()) != null ? _d : null;
+      const exportType = value("export")?.toLowerCase() ?? null;
       const year = value("year");
       const hasExportArguments = exportType !== null && year !== null;
       return (action === "export" ? hasExportArguments : exportType === null && year === null) && (exportType === null || exportType === "csv" || exportType === "ical") && (year === null || /^(?:19|20|21)\d{2}$/.test(year));
     }
     case "/vertretungsplan.php":
-      return value("tag") === null || isGermanDate((_e = value("tag")) != null ? _e : "");
+      return value("tag") === null || isGermanDate(value("tag") ?? "");
     case "/meinunterricht.php": {
       const courseId = value("id");
       const cacheBreaker = value("cacheBreaker");
@@ -410,7 +417,6 @@ function isIsoDate(value) {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 function createReadFormRequest(request, sessionKey, messageSourceIds) {
-  var _a, _b;
   if (request.type === "calendar-events") {
     if (!isIsoDate(request.start) || !isIsoDate(request.end) || request.start > request.end || (Date.parse(`${request.end}T00:00:00Z`) - Date.parse(`${request.start}T00:00:00Z`)) / 864e5 > 500 || request.search !== void 0 && (typeof request.search !== "string" || request.search.length > 128 || hasControlCharacters(request.search))) {
       throw new PortalSessionError("invalid-target");
@@ -418,7 +424,7 @@ function createReadFormRequest(request, sessionKey, messageSourceIds) {
     const url = new URL("/kalender.php", START_URL);
     for (const [key, value] of Object.entries({
       f: "getEvents",
-      s: (_a = request.search) != null ? _a : "",
+      s: request.search ?? "",
       start: request.start,
       end: request.end
     })) {
@@ -428,7 +434,7 @@ function createReadFormRequest(request, sessionKey, messageSourceIds) {
       f: "getEvents",
       start: request.start,
       end: request.end,
-      s: (_b = request.search) != null ? _b : ""
+      s: request.search ?? ""
     }).toString();
     return {
       url,
@@ -547,10 +553,9 @@ function findNextJsonObjectDelimiter(value, start) {
   return value.length;
 }
 function hasTopLevelRowsKey(prefix) {
-  var _a, _b;
   let index = 1;
   while (index < prefix.length) {
-    while (/\s|,/u.test((_a = prefix[index]) != null ? _a : "")) {
+    while (/\s|,/u.test(prefix[index] ?? "")) {
       index++;
     }
     if (prefix[index] !== '"') {
@@ -573,7 +578,7 @@ function hasTopLevelRowsKey(prefix) {
     }
     const key = prefix.slice(keyStart, index);
     index++;
-    while (/\s/u.test((_b = prefix[index]) != null ? _b : "")) {
+    while (/\s/u.test(prefix[index] ?? "")) {
       index++;
     }
     if (prefix[index] !== ":") {
@@ -602,15 +607,13 @@ function classifyResponsePrefix(prefix) {
   }
   const sample = Array.from(text.slice(0, 128));
   return sample.length > 0 && sample.every((character) => {
-    var _a;
-    const codePoint = (_a = character.codePointAt(0)) != null ? _a : 0;
+    const codePoint = character.codePointAt(0) ?? 0;
     return codePoint === 9 || codePoint === 10 || codePoint === 13 || codePoint >= 32 && (codePoint < 128 || codePoint >= 160) && codePoint !== 65533;
   }) ? "plain-text" : "unknown";
 }
 async function cancelBody(response) {
-  var _a;
   try {
-    await ((_a = response.body) == null ? void 0 : _a.cancel());
+    await response.body?.cancel();
   } catch {
   }
 }
@@ -649,7 +652,7 @@ function verifyChallenge(challengeValue, sessionKey) {
 }
 function isLoginPage(body, contentType) {
   const html = Buffer.from(body).toString("utf8").slice(0, MAX_AUTH_RESPONSE_BYTES).toLowerCase();
-  if (!(contentType == null ? void 0 : contentType.toLowerCase().includes("html")) && !/^\s*(?:<!doctype\s+html|<html\b)/.test(html)) {
+  if (!contentType?.toLowerCase().includes("html") && !/^\s*(?:<!doctype\s+html|<html\b)/.test(html)) {
     return false;
   }
   const hasLoginForm = /<input\b[^>]*\bname\s*=\s*["']?user2["']?[^>]*>/.test(html) && /<input\b[^>]*\bname\s*=\s*["']?password["']?[^>]*>/.test(html);
@@ -847,12 +850,11 @@ class PortalSession {
    */
   constructor(options) {
     this.options = options;
-    var _a, _b;
     if (typeof options.schoolId !== "string" || !/^\d{1,20}$/.test(options.schoolId) || typeof options.username !== "string" || options.username.length === 0 || options.username.length > MAX_USERNAME_LENGTH || typeof options.password !== "string" || options.password.length === 0 || options.password.length > MAX_PASSWORD_LENGTH) {
       throw new PortalSessionError("invalid-config");
     }
-    this.fetchImpl = (_a = options.fetchImpl) != null ? _a : fetch;
-    this.now = (_b = options.now) != null ? _b : Date.now;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.now = options.now ?? Date.now;
     this.requestTimeoutMs = validateOption(
       options.requestTimeoutMs,
       DEFAULT_REQUEST_TIMEOUT_MS,
@@ -862,6 +864,7 @@ class PortalSession {
     this.maxResponseBytes = validateOption(options.maxResponseBytes, DEFAULT_MAX_RESPONSE_BYTES, 16 * 1024 * 1024);
     this.cookies = new PortalCookieJar(this.now);
   }
+  options;
   cookies;
   messageSourceIds = /* @__PURE__ */ new Map();
   fetchImpl;
@@ -906,7 +909,7 @@ class PortalSession {
     }
     try {
       return await this.withSessionRetry(() => {
-        const formRequest = preparedRequest != null ? preparedRequest : createReadFormRequest(request, this.sessionKey, this.messageSourceIds);
+        const formRequest = preparedRequest ?? createReadFormRequest(request, this.sessionKey, this.messageSourceIds);
         return this.postReadOnce(
           formRequest.url,
           formRequest.body,
@@ -927,13 +930,12 @@ class PortalSession {
   }
   /** Abort active requests and erase cookies/session key before shutdown. */
   close() {
-    var _a;
     if (this.closed) {
       return;
     }
     this.closed = true;
     this.authenticatedAt = null;
-    (_a = this.sessionKey) == null ? void 0 : _a.fill(0);
+    this.sessionKey?.fill(0);
     this.sessionKey = null;
     this.messageSourceIds.clear();
     this.cookies.clear();
@@ -947,10 +949,25 @@ class PortalSession {
     let observedGeneration = this.generation;
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = await send();
-      if (result.classification !== "session-expired" || attempt === 1) {
+      if (result.classification !== "session-expired") {
         return result;
       }
-      await this.authenticateIfNeeded(this.generation === observedGeneration);
+      if (attempt === 1) {
+        this.close();
+        return result;
+      }
+      try {
+        await this.authenticateIfNeeded(this.generation === observedGeneration);
+      } catch (error) {
+        this.close();
+        if (error instanceof PortalSessionError) {
+          if (error.code === "authentication-failed" || error.code === "closed") {
+            throw error;
+          }
+          throw new PortalSessionError("session-lost", error.diagnosticCode, error.httpStatus);
+        }
+        throw new PortalSessionError("session-lost");
+      }
       observedGeneration = this.generation;
     }
     return responseResult(401, "session-expired");
@@ -966,7 +983,7 @@ class PortalSession {
       async (response) => {
         const contentType = response.headers.get("content-type");
         const location = response.headers.get("location");
-        if (response.status === 401 || isRedirect(response.status) && isLoginHostRedirect(location != null ? location : "", url)) {
+        if (response.status === 401 || isRedirect(response.status) && isLoginHostRedirect(location ?? "", url)) {
           await cancelBody(response);
           return responseResult(response.status, "session-expired", contentType);
         }
@@ -1043,12 +1060,11 @@ class PortalSession {
     return this.authenticatedAt !== null && this.now() - this.authenticatedAt < this.sessionMaxAgeMs;
   }
   async performAuthentication() {
-    var _a;
     if (this.closed) {
       throw new PortalSessionError("closed");
     }
     this.authenticatedAt = null;
-    (_a = this.sessionKey) == null ? void 0 : _a.fill(0);
+    this.sessionKey?.fill(0);
     this.sessionKey = null;
     this.cookies.clear();
     const loginBody = new URLSearchParams({
@@ -1118,7 +1134,7 @@ class PortalSession {
           await cancelBody(response);
           throw new PortalSessionError("authentication-failed", "start-auth-rejected", status);
         }
-        if (isRedirect(status) && isLoginHostRedirect(location != null ? location : "", target)) {
+        if (isRedirect(status) && isLoginHostRedirect(location ?? "", target)) {
           await cancelBody(response);
           throw new PortalSessionError("authentication-failed", "start-login-redirect", status);
         }
@@ -1152,7 +1168,6 @@ class PortalSession {
     throw new PortalSessionError("authentication-failed");
   }
   async performRsaHandshake() {
-    var _a;
     const publicKeyResponse = await this.withRequest(
       new URL("/ajax.php?f=rsaPublicKey", START_URL),
       { method: "POST" },
@@ -1169,7 +1184,7 @@ class PortalSession {
       sessionKey = (0, import_node_crypto.randomBytes)(SESSION_KEY_BYTES);
       encryptedKey = (0, import_node_crypto.publicEncrypt)({ key: publicKey, padding: import_node_crypto.constants.RSA_PKCS1_PADDING }, sessionKey);
     } catch {
-      sessionKey == null ? void 0 : sessionKey.fill(0);
+      sessionKey?.fill(0);
       throw new PortalSessionError("handshake-failed", "rsa-public-key-invalid");
     }
     if (!sessionKey) {
@@ -1196,7 +1211,7 @@ class PortalSession {
       if (!verifyChallenge(challengeResponse.challenge, sessionKey)) {
         throw new PortalSessionError("handshake-failed", "rsa-handshake-invalid");
       }
-      (_a = this.sessionKey) == null ? void 0 : _a.fill(0);
+      this.sessionKey?.fill(0);
       this.sessionKey = sessionKey;
       keyRetained = true;
     } finally {
@@ -1237,7 +1252,7 @@ class PortalSession {
       const next = await this.withRequest(target, { method: "GET" }, async (response) => {
         const contentType = response.headers.get("content-type");
         const location = response.headers.get("location");
-        if (response.status === 401 || isRedirect(response.status) && isLoginHostRedirect(location != null ? location : "", target)) {
+        if (response.status === 401 || isRedirect(response.status) && isLoginHostRedirect(location ?? "", target)) {
           await cancelBody(response);
           return { response: responseResult(response.status, "session-expired", contentType), target: null };
         }
@@ -1352,14 +1367,14 @@ class PortalSession {
         total += value.byteLength;
         if (total > limit) {
           const prefixClassification = prefix ? classifyResponsePrefix(prefix.subarray(0, prefixLength)) : "not-inspected";
-          prefix == null ? void 0 : prefix.fill(0);
+          prefix?.fill(0);
           await reader.cancel();
           throw new ResponseBodyTooLargeError(limit, declaredContentLength, true, prefixClassification);
         }
         chunks.push(Buffer.from(value));
       }
     } finally {
-      prefix == null ? void 0 : prefix.fill(0);
+      prefix?.fill(0);
       reader.releaseLock();
     }
     return Buffer.concat(chunks, total);
@@ -1374,7 +1389,7 @@ class PortalSession {
     const cookieHeader = this.cookies.header(safeUrl);
     if (safeUrl.hostname === START_URL.hostname && this.authenticatedAt !== null) {
       const schoolContextCookieNames = /* @__PURE__ */ new Set(["sph-login-upstream", "schulportal_lastschool", "i"]);
-      const cookies = (cookieHeader != null ? cookieHeader : "").split(";").map((cookie) => cookie.trim()).filter((cookie) => cookie && !schoolContextCookieNames.has(cookie.split("=", 1)[0]));
+      const cookies = (cookieHeader ?? "").split(";").map((cookie) => cookie.trim()).filter((cookie) => cookie && !schoolContextCookieNames.has(cookie.split("=", 1)[0]));
       cookies.push(
         "sph-login-upstream=4",
         `schulportal_lastschool=${this.options.schoolId}`,
@@ -1421,8 +1436,8 @@ class PortalSession {
       }
       throw new PortalSessionError("network-error");
     } finally {
-      abortListener == null ? void 0 : abortListener[Symbol.dispose]();
-      cancelTimeout == null ? void 0 : cancelTimeout();
+      abortListener?.[Symbol.dispose]();
+      cancelTimeout?.();
       this.activeControllers.delete(controller);
     }
   }
@@ -1431,6 +1446,7 @@ class PortalSession {
 0 && (module.exports = {
   PortalSession,
   PortalSessionError,
-  classifyPortalStatus
+  classifyPortalStatus,
+  isRejectedAuthentication
 });
 //# sourceMappingURL=portal-session.js.map
