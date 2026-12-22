@@ -79,6 +79,7 @@ interface TestAdapter {
 		}[],
 	): Promise<boolean>;
 	createObjectTree(): Promise<void>;
+	reconcileAccountIdentity(username?: string): Promise<void>;
 	getBerlinToday(): string;
 	refreshResource(
 		resource: PortalResourceKind,
@@ -442,6 +443,8 @@ describe('completion-based refresh scheduling', () => {
 	it('keeps polling after an unknown substitution response without advancing lastUpdate', async () => {
 		const { adapter, states, timers } = makePollingAdapter();
 		adapter.config.refreshIntervalMinutes = 5;
+		await adapter.createObjectTree();
+		await adapter.reconcileAccountIdentity('test-user');
 		const previousUpdate = Date.parse('2026-11-18T22:25:23.000Z');
 		states.set('info.lastUpdate', state(previousUpdate));
 		let runs = 0;
@@ -547,6 +550,13 @@ describe('new root object tree', () => {
 		const { adapter, objects, states } = makeTestAdapter();
 		const childId = 'a'.repeat(64);
 		const childBase = readableChildBase(childId, 'Student Alpha');
+		objects.set(childBase, {
+			_id: childBase,
+			type: 'channel',
+			common: { name: 'Student Alpha' },
+			native: { portalChildDisplayName: 'Student Alpha' },
+		});
+		states.set('students.pathMapping', state(JSON.stringify({ [childId]: childBase.slice('students.'.length) })));
 		const seededStateIds = [
 			'info.lastUpdate',
 			'files.lastUpdate',
@@ -1023,7 +1033,7 @@ describe('compact resource records', () => {
 			expect(objects.get(`${base}.${fixedName}`)?.type, fixedName).to.equal('state');
 			expect(objects.has(`${base}.${fixedName}.record_json`), fixedName).to.equal(false);
 		}
-		expect(objects.has(`${base}.records`)).to.equal(false);
+		expect(objects.has(`${base}.records`)).to.equal(true); // Unmarked container is not proven adapter-owned.
 		const firstPathMapping = states.get(`${base}.recordPaths`)?.val;
 		const repeated = await adapter.refreshResource(
 			'file-metadata',
@@ -1151,7 +1161,7 @@ describe('compact resource records', () => {
 				_id: id,
 				type: 'state',
 				common: { name: fieldId },
-				native: {},
+				native: fieldId === 'untracked' ? {} : { portalRecordFieldDisplayName: fieldId },
 			});
 			states.set(id, state(fieldId));
 		}
@@ -1792,14 +1802,18 @@ describe('non-compacted resource records', () => {
 		const staleRecordId = `${prefix}.2026-11-12.portal-record`;
 		const staleRecord = objects.get(staleRecordId);
 		objects.set(staleRecordId, {
-			...(staleRecord ?? { type: 'channel', common: {}, native: {} }),
+			...(staleRecord ?? {
+				type: 'channel',
+				common: {},
+				native: { portalRecordDisplayName: 'Old slot', portalRecordFieldIds: ['subject'] },
+			}),
 			_id: staleRecordId,
 			common: { ...staleRecord?.common, name: 'Old slot label' },
 		});
 		const staleSubjectId = `${staleRecordId}.subject`;
 		const staleSubject = objects.get(staleSubjectId);
 		objects.set(staleSubjectId, {
-			...(staleSubject ?? { type: 'state', common: {}, native: {} }),
+			...(staleSubject ?? { type: 'state', common: {}, native: { portalRecordFieldDisplayName: 'Subject' } }),
 			_id: staleSubjectId,
 			common: { ...staleSubject?.common, name: 'Old subject label', custom: { 'test.0': { enabled: true } } },
 		});
@@ -2089,18 +2103,18 @@ describe('inbox header categorization', () => {
 		expect(states.get(fieldId)?.val).to.equal('Legacy subject');
 
 		const first = await refresh({ status: 'complete', kind: 'messages', records: [record], groups: [] });
-		expect(first).to.deep.equal({ success: true, degraded: true, status: 'complete-cleanup-pending' });
+		expect(first).to.deep.equal({ success: true, degraded: false, status: 'complete' });
 		const paths = JSON.parse(String(states.get(`${base}.recordPaths`)?.val)) as Record<string, string[]>;
 		const currentPath = paths[sourceId]?.find(path => path.toLowerCase() !== 'recordids');
-		expect(paths).to.deep.equal({ [sourceId]: [currentPath, 'recordids'] });
+		expect(paths).to.deep.equal({ [sourceId]: [currentPath] });
 		expect(states.get(`${base}.${currentPath}.subject`)?.val).to.equal('recordIds');
 		expect(objects.has(legacyId)).to.equal(true);
 
 		const second = await refresh({ status: 'complete', kind: 'messages', records: [], groups: [] });
 		expect(second).to.deep.equal({ success: true, degraded: false, status: 'complete' });
-		expect(deletionAttempts).to.equal(2);
+		expect(deletionAttempts).to.equal(0);
 		expect(deletedIds).not.to.include(aliasId);
-		expect(objects.has(legacyId)).to.equal(false);
+		expect(objects.has(legacyId)).to.equal(true);
 		expect(objects.has(fieldId)).to.equal(false);
 		expect(states.has(fieldId)).to.equal(false);
 		expect(objects.get(`${base}.recordIds`)?.type).to.equal('state');
@@ -2411,7 +2425,15 @@ describe('parent child lesson object synchronization', () => {
 		const childId = 'a'.repeat(64);
 		const record = htmlLessonRecord('b', childId, [{ header: 'Subject', text: 'Mathematics' }]);
 		const recordId = createHash('sha256').update(record.id).digest('hex');
-		const lessonsBase = `${readableChildBase(childId, 'Student')}.lessons`;
+		const childBase = readableChildBase(childId, 'Student');
+		const lessonsBase = `${childBase}.lessons`;
+		objects.set(childBase, {
+			_id: childBase,
+			type: 'channel',
+			common: { name: 'Student' },
+			native: { portalChildDisplayName: 'Student' },
+		});
+		states.set('students.pathMapping', state(JSON.stringify({ [childId]: childBase.slice('students.'.length) })));
 		const legacyRecordBase = `${lessonsBase}.${recordId}`;
 		const legacyRecordsBase = `${lessonsBase}.records`;
 		objects.set(legacyRecordBase, {
@@ -2449,7 +2471,7 @@ describe('parent child lesson object synchronization', () => {
 		const readableBase = `${lessonsBase}.${readableRecordPath(states, lessonsBase, recordId)}`;
 		expect(objects.get(readableBase)?.common.name).to.equal('My customized lesson');
 		expect(objects.has(legacyRecordBase)).to.equal(false);
-		expect(objects.has(legacyRecordsBase)).to.equal(false);
+		expect(objects.has(legacyRecordsBase)).to.equal(true); // Unmarked legacy container/child are not provably owned.
 	});
 
 	it('exposes JSON scalars with their values and nested properties as JSON strings', async () => {
@@ -2652,7 +2674,7 @@ describe('parent child timetable object synchronization', () => {
 
 		expect(result).to.deep.equal({ success: true, degraded: false, status: 'complete' });
 		expect(objects.get(timetableBase)?.type).to.equal('channel');
-		expect(objects.has(`${timetableBase}.records`)).to.equal(false);
+		expect(objects.has(`${timetableBase}.records`)).to.equal(true); // Retain unmarked legacy container.
 		for (const stateId of ['status', 'count', 'lastUpdate', 'json', 'recordIds']) {
 			expect(states.has(`${timetableBase}.${stateId}`), `${stateId} state exists`).to.equal(true);
 		}
@@ -3330,5 +3352,89 @@ describe('parent child timetable object synchronization', () => {
 		expect(result.status).to.equal('invalid-response:unmatched-timetable-child');
 		expect(states.get('students.timetable.status')?.val).to.equal('invalid-response:unmatched-timetable-child');
 		expect(objects.has(unmatchedTimetableBase)).to.equal(false);
+	});
+});
+
+describe('account provenance and dynamic record ownership', () => {
+	const response: PortalResponse = {
+		status: 200,
+		classification: 'success',
+		contentType: 'application/json',
+		body: Buffer.from('{}'),
+	};
+	it('preserves same-account data and invalidates account-owned current values when login or configuration changes', async () => {
+		const { adapter, objects, states } = makeTestAdapter();
+		await adapter.createObjectTree();
+		await adapter.reconcileAccountIdentity('first-user');
+		const record = jsonRecord('private-record', {
+			recordType: 'profile',
+			label: 'Schule',
+			value: 'Private school',
+		});
+		await adapter.refreshResource(
+			'account',
+			() => Promise.resolve(response),
+			() => ({ status: 'complete', kind: 'account', records: [record], groups: [] }),
+		);
+		const id = `profile.${readableRecordPath(states, 'profile', createHash('sha256').update(record.id).digest('hex'))}.value`;
+		await adapter.extendObjectAsync(id, {
+			common: { name: 'My custom label', custom: { 'history.0': { enabled: true } } },
+		});
+		objects.set('profile.personal-note', {
+			_id: 'profile.personal-note',
+			type: 'state',
+			common: { name: 'My note', type: 'string', role: 'text', read: true, write: false, def: '' },
+			native: { unrelated: true },
+		});
+		states.set('profile.personal-note', state('My private note'));
+		await adapter.reconcileAccountIdentity('first-user');
+		expect(states.get(id)?.val).to.equal('Private school');
+		await adapter.reconcileAccountIdentity('second-user');
+		expect(states.get(id)?.val).to.equal(null);
+		expect(states.get('profile.json')?.val).to.equal('[]');
+		expect(objects.get(id)?.common.name).to.equal('My custom label');
+		expect(objects.get(id)?.common.custom).to.deep.equal({ 'history.0': { enabled: true } });
+		expect(states.get('profile.personal-note')?.val).to.equal('My private note');
+		expect(JSON.stringify(objects.get('info')?.native))
+			.not.to.include('first-user')
+			.and.not.to.include('second-user');
+		states.set('inbox.json', state('[{"message":"private"}]'));
+		adapter.config.credentialId = '';
+		await adapter.reconcileAccountIdentity();
+		expect(states.get('inbox.json')?.val).to.equal('[]');
+	});
+
+	it('reserves an unrelated case-variant channel and never updates or deletes its user state', async () => {
+		const { adapter, objects, states } = makeTestAdapter();
+		await adapter.createObjectTree();
+		const record = jsonRecord('school', { recordType: 'profile', label: 'Schule', value: 'First school' });
+		const sourceId = createHash('sha256').update(record.id).digest('hex');
+		const unrelated = 'profile.Field-School';
+		objects.set(unrelated, { _id: unrelated, type: 'channel', common: { name: 'Unrelated' }, native: {} });
+		objects.set(`${unrelated}.value`, {
+			_id: `${unrelated}.value`,
+			type: 'state',
+			common: { name: 'User data', write: true },
+			native: {},
+		});
+		states.set(`${unrelated}.value`, state('USER DATA'));
+		states.set('profile.recordPaths', state(JSON.stringify({ [sourceId]: ['field-school'] })));
+		states.set('profile.recordIds', state(JSON.stringify([sourceId])));
+		const refresh = (records: PortalRecord[]): ReturnType<TestAdapter['refreshResource']> =>
+			adapter.refreshResource(
+				'account',
+				() => Promise.resolve(response),
+				() => ({ status: 'complete', kind: 'account', records, groups: [] }),
+			);
+		expect((await refresh([record])).success).to.equal(true);
+		const path = readableRecordPath(states, 'profile', sourceId);
+		expect(path.toLowerCase()).not.to.equal('field-school');
+		const updated = jsonRecord('school', { recordType: 'profile', label: 'Schule', value: 'Second school' });
+		expect((await refresh([updated])).success).to.equal(true);
+		expect(readableRecordPath(states, 'profile', sourceId)).to.equal(path);
+		expect(states.get(`profile.${path}.value`)?.val).to.equal('Second school');
+		await refresh([]);
+		expect(states.get(`${unrelated}.value`)?.val).to.equal('USER DATA');
+		expect(objects.has(unrelated)).to.equal(true);
 	});
 });
