@@ -61,7 +61,6 @@ const MAX_MESSAGE_DETAIL_READS = 20;
 const MAX_FILE_FOLDER_READS = 100;
 const MAX_AGGREGATED_BYTES = 4 * 1024 * 1024;
 async function readMessages(reader) {
-  var _a, _b, _c, _d, _e;
   const headers = await reader.postRead({ type: "message-headers" });
   if (headers.classification !== "success") {
     return headers;
@@ -70,12 +69,12 @@ async function readMessages(reader) {
     const parsedHeaders = (0, import_portal_parser.parsePortalResource)(
       "messages",
       Buffer.from(headers.body).toString("utf8"),
-      (_a = headers.contentType) != null ? _a : void 0
+      headers.contentType ?? void 0
     );
     if (parsedHeaders.status !== "complete") {
       return incompleteAggregation("message-headers-invalid");
     }
-    let aggregatedPayloadBytes = (_b = headers.bodyByteLength) != null ? _b : headers.body.byteLength;
+    let aggregatedPayloadBytes = headers.bodyByteLength ?? headers.body.byteLength;
     if (!Number.isSafeInteger(aggregatedPayloadBytes) || aggregatedPayloadBytes < 0 || aggregatedPayloadBytes > MAX_AGGREGATED_BYTES) {
       return incompleteAggregation("message-aggregation-limit-exceeded");
     }
@@ -112,7 +111,7 @@ async function readMessages(reader) {
         if (detailResponse.classification !== "success") {
           return detailResponse.classification === "unknown" ? { ...detailResponse, diagnosticCode: "message-detail-response-unknown" } : detailResponse;
         }
-        const detailBytes = (_c = detailResponse.bodyByteLength) != null ? _c : detailResponse.body.byteLength;
+        const detailBytes = detailResponse.bodyByteLength ?? detailResponse.body.byteLength;
         if (!Number.isSafeInteger(detailBytes) || detailBytes < 0 || detailBytes > MAX_AGGREGATED_BYTES - aggregatedPayloadBytes) {
           return incompleteAggregation("message-aggregation-limit-exceeded");
         }
@@ -124,7 +123,7 @@ async function readMessages(reader) {
         const fields = {
           ...visible.fields,
           ...detail,
-          date: (_d = visible.fields.date) != null ? _d : detail.date
+          date: visible.fields.date ?? detail.date
         };
         records.push({ format: "json", id: visible.record.id, fields });
       }
@@ -134,7 +133,7 @@ async function readMessages(reader) {
     }
     return aggregatedMessageResponse(records);
   } finally {
-    (_e = reader.discardMessageSourceIds) == null ? void 0 : _e.call(reader);
+    reader.discardMessageSourceIds?.();
   }
 }
 function aggregatedMessageResponse(records) {
@@ -239,7 +238,6 @@ const TIMETABLE_WEEKDAY_HEADER_IDS = {
   so: "sunday"
 };
 function getTimetableWeekdayColumns(headers) {
-  var _a, _b, _c, _d;
   if (headers.length !== 1) {
     return null;
   }
@@ -248,17 +246,16 @@ function getTimetableWeekdayColumns(headers) {
     return null;
   }
   const normalizeWeekdayHeader = (value) => {
-    var _a2;
     const normalized = value.normalize("NFKD").replace(/[\u0300-\u036f]/gu, "").toLocaleLowerCase("en-US").replace(/ß/gu, "ss").replace(/\./gu, "").trim();
-    return Object.hasOwn(TIMETABLE_WEEKDAY_HEADER_IDS, normalized) ? (_a2 = TIMETABLE_WEEKDAY_HEADER_IDS[normalized]) != null ? _a2 : null : null;
+    return Object.hasOwn(TIMETABLE_WEEKDAY_HEADER_IDS, normalized) ? TIMETABLE_WEEKDAY_HEADER_IDS[normalized] ?? null : null;
   };
-  if (normalizeWeekdayHeader((_b = (_a = headerRow[0]) == null ? void 0 : _a.text) != null ? _b : "") !== null) {
+  if (normalizeWeekdayHeader(headerRow[0]?.text ?? "") !== null) {
     return null;
   }
   const seen = /* @__PURE__ */ new Set();
   const columns = [];
   for (let index = 1; index < headerRow.length; index++) {
-    const weekday = normalizeWeekdayHeader((_d = (_c = headerRow[index]) == null ? void 0 : _c.text) != null ? _d : "");
+    const weekday = normalizeWeekdayHeader(headerRow[index]?.text ?? "");
     if (!weekday || seen.has(weekday)) {
       return null;
     }
@@ -282,8 +279,7 @@ function normalizeTimetableGridText(value) {
   return value.replace(/\s+/gu, " ").trim();
 }
 function getTimetablePeriodTimes(value) {
-  var _a, _b;
-  if (((_a = value.match(/\d{1,2}:\d{2}/gu)) != null ? _a : []).length !== 2) {
+  if ((value.match(/\d{1,2}:\d{2}/gu) ?? []).length !== 2) {
     return null;
   }
   const ranges = [
@@ -291,7 +287,7 @@ function getTimetablePeriodTimes(value) {
       /(?:^|[^\d:])((?:[01]?\d|2[0-3]):[0-5]\d)\s*[-–—]\s*((?:[01]?\d|2[0-3]):[0-5]\d)(?=$|[^\d:])/gu
     )
   ];
-  if (ranges.length !== 1 || !((_b = ranges[0]) == null ? void 0 : _b[1]) || !ranges[0][2]) {
+  if (ranges.length !== 1 || !ranges[0]?.[1] || !ranges[0][2]) {
     return null;
   }
   const [startHour, startMinute] = ranges[0][1].split(":").map(Number);
@@ -305,8 +301,7 @@ function getTimetablePeriodTimes(value) {
   };
 }
 function getTimetableGridRows(group, recordsById) {
-  var _a, _b;
-  const columnCount = (_b = (_a = group.headers[0]) == null ? void 0 : _a.length) != null ? _b : 0;
+  const columnCount = group.headers[0]?.length ?? 0;
   if (columnCount === 0) {
     return null;
   }
@@ -363,7 +358,6 @@ function getTimetableGridRows(group, recordsById) {
   return activeRowspans.size === 0 ? rows : null;
 }
 async function readTimetables(reader) {
-  var _a, _b, _c, _d;
   const listing = await reader.get("/stundenplan.php");
   if (listing.classification !== "success") {
     return listing;
@@ -371,7 +365,7 @@ async function readTimetables(reader) {
   const parsedListing = (0, import_portal_parser.parsePortalResource)(
     "timetable",
     Buffer.from(listing.body).toString("utf8"),
-    (_a = listing.contentType) != null ? _a : void 0
+    listing.contentType ?? void 0
   );
   if (parsedListing.status !== "complete" || !parsedListing.timetableChildren) {
     return listing;
@@ -393,7 +387,7 @@ async function readTimetables(reader) {
     }
     const parsedDetail = (0, import_portal_parser.parsePortalTimetableChildDetail)(
       Buffer.from(response.body).toString("utf8"),
-      (_b = response.contentType) != null ? _b : void 0
+      response.contentType ?? void 0
     );
     if (parsedDetail.status !== "complete") {
       return incompleteAggregation(`timetable-child-detail-${parsedDetail.status}-${parsedDetail.reason}`);
@@ -425,7 +419,7 @@ async function readTimetables(reader) {
         continue;
       }
       const gridRows = getTimetableGridRows(group, sourceRecordsById);
-      const periodHeader = ((_d = (_c = group.headers[0]) == null ? void 0 : _c[0]) == null ? void 0 : _d.text.trim()) || "Period";
+      const periodHeader = group.headers[0]?.[0]?.text.trim() || "Period";
       if (!gridRows) {
         return incompleteAggregation("timetable-child-weekday-grid-invalid");
       }
@@ -482,10 +476,10 @@ function parseTimetableAggregation(body, contentType) {
   try {
     value = JSON.parse(source);
   } catch {
-    return (0, import_portal_parser.parsePortalResource)("timetable", source, contentType != null ? contentType : void 0);
+    return (0, import_portal_parser.parsePortalResource)("timetable", source, contentType ?? void 0);
   }
   if (!isRecord(value) || !Array.isArray(value.childTimetables)) {
-    return (0, import_portal_parser.parsePortalResource)("timetable", source, contentType != null ? contentType : void 0);
+    return (0, import_portal_parser.parsePortalResource)("timetable", source, contentType ?? void 0);
   }
   const childIds = /* @__PURE__ */ new Set();
   const children = [];
@@ -505,7 +499,6 @@ function parseTimetableAggregation(body, contentType) {
   return { status: "complete", kind: "timetable", records, groups: [], childTimetables: children };
 }
 async function readLessons(reader, now) {
-  var _a, _b;
   const listing = await reader.get(`/meinunterricht.php?cacheBreaker=${now}`);
   if (listing.classification !== "success") {
     return listing;
@@ -513,7 +506,7 @@ async function readLessons(reader, now) {
   const parsedListing = (0, import_portal_parser.parsePortalResource)(
     "lessons",
     Buffer.from(listing.body).toString("utf8"),
-    (_a = listing.contentType) != null ? _a : void 0
+    listing.contentType ?? void 0
   );
   if (parsedListing.status !== "complete") {
     return listing;
@@ -546,7 +539,7 @@ async function readLessons(reader, now) {
     const parsedDetails = (0, import_portal_parser.parsePortalResource)(
       "lessons",
       Buffer.from(response.body).toString("utf8"),
-      (_b = response.contentType) != null ? _b : void 0
+      response.contentType ?? void 0
     );
     if (parsedDetails.status !== "complete") {
       return incompleteAggregation();
@@ -588,15 +581,11 @@ function childLessonSectionForPortalSection(section) {
   }
 }
 async function readParentLessons(reader, listingChildren) {
-  var _a;
-  const children = listingChildren.map((child) => {
-    var _a2;
-    return {
-      ...child,
-      records: [...child.records],
-      sections: [...(_a2 = child.sections) != null ? _a2 : []]
-    };
-  });
+  const children = listingChildren.map((child) => ({
+    ...child,
+    records: [...child.records],
+    sections: [...child.sections ?? []]
+  }));
   const courseIdsByChild = listingChildren.map((child) => [
     ...new Set(
       child.records.flatMap((record) => record.format === "html" && record.courseId ? [record.courseId] : [])
@@ -618,7 +607,7 @@ async function readParentLessons(reader, listingChildren) {
       const parsedDetails = (0, import_portal_parser.parsePortalResource)(
         "lessons",
         Buffer.from(response.body).toString("utf8"),
-        (_a = response.contentType) != null ? _a : void 0
+        response.contentType ?? void 0
       );
       if (parsedDetails.status !== "complete" || parsedDetails.children !== void 0) {
         return incompleteAggregation();
@@ -643,7 +632,6 @@ async function readParentLessons(reader, listingChildren) {
   return aggregatedLessonsResponse(children);
 }
 async function readFileMetadata(reader) {
-  var _a;
   const records = [];
   const pendingFolderIds = ["0"];
   const visitedFolderIds = new Set(pendingFolderIds);
@@ -665,7 +653,7 @@ async function readFileMetadata(reader) {
     const parsedFolder = (0, import_portal_parser.parsePortalResource)(
       "file-metadata",
       Buffer.from(response.body).toString("utf8"),
-      (_a = response.contentType) != null ? _a : void 0
+      response.contentType ?? void 0
     );
     if (parsedFolder.status !== "complete") {
       return folderId === "0" ? response : incompleteAggregation();
@@ -715,13 +703,13 @@ function parseAggregateRecords(kind, body, contentType) {
   try {
     value = JSON.parse(source);
   } catch {
-    return (0, import_portal_parser.parsePortalResource)(kind, source, contentType != null ? contentType : void 0);
+    return (0, import_portal_parser.parsePortalResource)(kind, source, contentType ?? void 0);
   }
   if (kind === "lessons" && isRecord(value)) {
     return parseParentLessonEnvelope(value);
   }
   if (!Array.isArray(value) || !value.every(isPortalRecord)) {
-    return (0, import_portal_parser.parsePortalResource)(kind, source, contentType != null ? contentType : void 0);
+    return (0, import_portal_parser.parsePortalResource)(kind, source, contentType ?? void 0);
   }
   const ids = value.map((record) => record.id);
   if (new Set(ids).size !== ids.length) {
@@ -741,7 +729,7 @@ function parseParentLessonEnvelope(value) {
     }
     const sections = child.sections;
     if (child.records.some(
-      (record) => record.format === "html" && record.childSection !== void 0 && !(sections == null ? void 0 : sections.includes(record.childSection))
+      (record) => record.format === "html" && record.childSection !== void 0 && !sections?.includes(record.childSection)
     )) {
       return { status: "invalid", kind: "lessons", reason: "invalid-json-records" };
     }
@@ -825,7 +813,6 @@ function aggregatedChildTimetablesResponse(children) {
   };
 }
 async function readSchoolCalendar(reader, year) {
-  var _a;
   const csvResponse = await reader.get(`/kalender.php?a=export&export=csv&year=${year}`);
   if (csvResponse.classification !== "success") {
     return csvResponse;
@@ -833,7 +820,7 @@ async function readSchoolCalendar(reader, year) {
   const csvResult = (0, import_portal_parser.parsePortalResource)(
     "school-calendar",
     Buffer.from(csvResponse.body).toString("utf8"),
-    (_a = csvResponse.contentType) != null ? _a : void 0
+    csvResponse.contentType ?? void 0
   );
   if (csvResult.status === "complete" && csvResult.records.length > 0) {
     return csvResponse;
@@ -841,17 +828,16 @@ async function readSchoolCalendar(reader, year) {
   return reader.get(`/kalender.php?a=export&export=ical&year=${year}`);
 }
 async function readSubstitutions(reader) {
-  var _a, _b, _c;
   const dateList = await reader.get("/vertretungsplan.php");
   if (dateList.classification !== "success") {
     return dateList.classification === "unknown" ? { ...dateList, diagnosticCode: "substitution-date-list-response-unknown" } : dateList;
   }
   const listingBody = Buffer.from(dateList.body).toString("utf8");
-  const parsedListing = (0, import_portal_parser.parsePortalResource)("substitutions", listingBody, (_a = dateList.contentType) != null ? _a : void 0);
+  const parsedListing = (0, import_portal_parser.parsePortalResource)("substitutions", listingBody, dateList.contentType ?? void 0);
   if (parsedListing.status === "complete") {
     return dateList;
   }
-  const parsedDates = (0, import_portal_parser.parsePortalResource)("substitution-dates", listingBody, (_b = dateList.contentType) != null ? _b : void 0);
+  const parsedDates = (0, import_portal_parser.parsePortalResource)("substitution-dates", listingBody, dateList.contentType ?? void 0);
   if (parsedDates.status !== "complete") {
     return dateList;
   }
@@ -876,7 +862,7 @@ async function readSubstitutions(reader) {
     const parsedDay = (0, import_portal_parser.parsePortalResource)(
       "substitutions",
       Buffer.from(response.body).toString("utf8"),
-      (_c = response.contentType) != null ? _c : void 0
+      response.contentType ?? void 0
     );
     if (parsedDay.status !== "complete") {
       return incompleteAggregation(`substitution-day-response-${parsedDay.status}-${parsedDay.reason}`);

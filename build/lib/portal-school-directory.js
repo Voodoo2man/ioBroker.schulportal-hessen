@@ -82,16 +82,19 @@ function parseSchoolDirectory(payload) {
 function normalizeSearchText(value) {
   return value.normalize("NFKD").replace(new RegExp("\\p{M}", "gu"), "").toLocaleLowerCase("de").replace(/ß/g, "ss").replace(/[^a-z0-9]+/g, " ").trim();
 }
-function searchSchoolOptions(options, query) {
+function searchSchoolOptions(options, query, selectedId) {
+  const id = schoolId(selectedId);
+  const selected = id ? options.find((option) => option.value === id) ?? { value: id, label: id } : void 0;
+  const fallback = selected ? [selected] : [];
   if (typeof query !== "string" || query.length > MAX_SEARCH_LENGTH) {
-    return [];
+    return fallback;
   }
   const normalizedQuery = normalizeSearchText(query);
   if (normalizedQuery.length < MIN_SEARCH_LENGTH) {
-    return [];
+    return fallback;
   }
   const terms = normalizedQuery.split(/\s+/);
-  return options.map((option, index) => {
+  const matches = options.map((option, index) => {
     const label = normalizeSearchText(option.label);
     if (!terms.every((term) => label.includes(term))) {
       return void 0;
@@ -99,12 +102,12 @@ function searchSchoolOptions(options, query) {
     const score = option.value === normalizedQuery ? 2 : label.startsWith(normalizedQuery) ? 1 : 0;
     return { option, index, score };
   }).filter((item) => item !== void 0).sort((left, right) => right.score - left.score || left.index - right.index).slice(0, MAX_SEARCH_RESULTS).map((item) => item.option);
+  return selected && !matches.some((option) => option.value === selected.value) ? [selected, ...matches.slice(0, MAX_SEARCH_RESULTS - 1)] : matches;
 }
 async function readBoundedBody(response) {
-  var _a;
   const contentLength = response.headers.get("content-length");
   if (contentLength !== null && Number(contentLength) > MAX_RESPONSE_BYTES) {
-    await ((_a = response.body) == null ? void 0 : _a.cancel());
+    await response.body?.cancel();
     throw new SchoolDirectoryError();
   }
   if (!response.body) {
@@ -137,20 +140,20 @@ async function readBoundedBody(response) {
   }
   return body;
 }
-async function fetchSchoolOptions(fetchImpl = fetch) {
-  var _a;
+async function fetchSchoolOptions(fetchImpl = fetch, signal) {
   try {
     const response = await fetchImpl(SCHOOL_DIRECTORY_URL, {
       method: "GET",
       headers: { accept: "application/json" },
       redirect: "error",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
     if (!response.ok) {
-      await ((_a = response.body) == null ? void 0 : _a.cancel());
+      await response.body?.cancel();
       throw new SchoolDirectoryError();
     }
     const payload = JSON.parse(Buffer.from(await readBoundedBody(response)).toString("utf8"));
+    signal?.throwIfAborted();
     return parseSchoolDirectory(payload);
   } catch (error) {
     if (error instanceof SchoolDirectoryError) {

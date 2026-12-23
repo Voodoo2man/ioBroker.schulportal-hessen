@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import * as utils from '@iobroker/adapter-core';
 import {
 	validateAdapterConfig,
@@ -11,7 +12,7 @@ import { getPortalDateWindow, type PortalDateWindow } from './portal-dates';
 import type { PortalResourceKind, PortalResourceRequest } from './portal-data-requests';
 import { createPortalResourceRequests } from './portal-data-requests';
 import { formatInvalidTimetableDiagnostic, formatOversizedResponseDiagnostic } from './portal-diagnostics';
-import { PortalSession, PortalSessionError } from './portal-session';
+import { isRejectedAuthentication, PortalSession, PortalSessionError } from './portal-session';
 import { fetchSchoolOptions, searchSchoolOptions, type SchoolOption } from './portal-school-directory';
 import { RefreshCoordinator } from './refresh-coordinator';
 import {
@@ -43,6 +44,7 @@ type DailySubstitutionRow = Record<DailySubstitutionField, string>;
 const SUBSTITUTION_DAY_ALIASES = { today: 'Today', tomorrow: 'Tomorrow' } as const;
 type SubstitutionDayWindow = Pick<PortalDateWindow, keyof typeof SUBSTITUTION_DAY_ALIASES>;
 const ACCOUNT_NAME_STATE = 'info.accountName';
+const ACCOUNT_PROVENANCE_OBJECT = 'info';
 const ACCOUNT_TYPE_STATE = 'info.accountType';
 const ROOT_LAST_ERROR_STATE = 'info.lastError';
 const RESOURCE_BASES: Record<PortalResourceKind, string> = {
@@ -1044,6 +1046,10 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 	private activeRefresh: Promise<void> | null = null;
 	private schoolOptionsCache: { expiresAt: number; options: SchoolOption[] } | null = null;
 	private schoolOptionsPromise: Promise<SchoolOption[]> | null = null;
+	private readonly schoolSearchAbort = new AbortController();
+	private authFailure: { kind: 'loginRejected' | 'credentialUnavailable'; since: number; count: number } | null =
+		null;
+	private nextAuthAttemptAt = 0;
 	private portalRefreshEnabled = false;
 	private unloading = false;
 
@@ -1061,28 +1067,110 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 	}
 
 	private onMessage(message: ioBroker.Message): void {
-		if (message.command !== 'searchSchools' || !message.callback) {
+		if (this.unloading || !message.callback) {
+			return;
+		}
+		if (message.command === 'getHealth') {
+			this.sendTo(message.from, message.command, this.getHealth(), message.callback);
+			return;
+		}
+		if (message.command !== 'searchSchools') {
 			return;
 		}
 		const callback = message.callback;
-		const payload = message.message;
-		const query =
-			typeof payload === 'object' && payload !== null ? (payload as { query?: unknown }).query : undefined;
+		const payload =
+			typeof message.message === 'object' && message.message !== null
+				? (message.message as { query?: unknown; selectedSchoolId?: unknown })
+				: {};
+		const query = payload.query;
+		const selectedId =
+			typeof payload.selectedSchoolId === 'string' ? payload.selectedSchoolId : this.config.schoolId;
+		const fallback = (): SchoolOption[] =>
+			searchSchoolOptions(this.schoolOptionsCache?.options ?? [], '', selectedId);
 		this.log.debug(
 			`Admin requested school search (query length: ${typeof query === 'string' ? query.trim().length : 0}).`,
 		);
 		void this.getSchoolOptions()
 			.then(options => {
-				const matches = searchSchoolOptions(options, query);
+				if (this.unloading) {
+					return [];
+				}
+				const matches = searchSchoolOptions(options, query, selectedId);
 				this.log.debug(`School directory search returned ${matches.length} result(s).`);
 				return matches;
 			})
 			.catch(() => {
-				this.log.warn('Unable to complete the public Schulportal school search.');
-				return [];
+				if (!this.unloading) {
+					this.log.warn('Unable to complete the public Schulportal school search.');
+				}
+				return fallback();
 			})
-			.then(matches => this.sendTo(message.from, message.command, matches, callback))
-			.catch(() => this.log.warn('Unable to send the school search response.'));
+			.then(matches => {
+				if (!this.unloading) {
+					this.sendTo(message.from, message.command, matches, callback);
+				}
+			})
+			.catch(() => {
+				if (!this.unloading) {
+					this.log.warn('Unable to send the school search response.');
+				}
+			});
+	}
+
+	private recordAuthFailure(kind: 'loginRejected' | 'credentialUnavailable'): void {
+		const now = Date.now();
+		if (this.authFailure?.kind !== kind) {
+			this.authFailure = { kind, since: now, count: 1 };
+		} else {
+			this.authFailure.count++;
+		}
+		if (kind === 'loginRejected' && this.authFailure.count >= 2) {
+			this.nextAuthAttemptAt = now + Math.min(15 * 60_000, 60_000 * 2 ** Math.min(this.authFailure.count - 2, 4));
+		}
+	}
+
+	private clearAuthFailure(): void {
+		this.authFailure = null;
+		this.nextAuthAttemptAt = 0;
+	}
+
+	private getHealth(): {
+		findings: {
+			check: string;
+			severity: 'error';
+			lens: 'config';
+			title: { en: string; de: string };
+			message: { en: string; de: string };
+		}[];
+	} {
+		const failure = this.authFailure;
+		if (
+			!failure ||
+			Date.now() - failure.since < 60_000 ||
+			(failure.kind === 'loginRejected' && failure.count < 2)
+		) {
+			return { findings: [] };
+		}
+		return {
+			findings: [
+				{
+					check: failure.kind,
+					severity: 'error',
+					lens: 'config',
+					title: { en: 'Schulportal authentication', de: 'Schulportal-Anmeldung' },
+					message:
+						failure.kind === 'loginRejected'
+							? {
+									en: 'The Schulportal repeatedly rejected authentication. Verify the configured account and school.',
+									de: 'Das Schulportal hat die Anmeldung wiederholt abgelehnt. Bitte das konfigurierte Konto und die Schule prüfen.',
+								}
+							: {
+									en: 'The configured credential is missing or invalid. Check the instance configuration.',
+									de: 'Die konfigurierte Zugangsinformation fehlt oder ist ungültig. Bitte die Instanzkonfiguration prüfen.',
+								},
+				},
+			],
+		};
 	}
 
 	private async getSchoolOptions(): Promise<SchoolOption[]> {
@@ -1093,8 +1181,10 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			return this.schoolOptionsPromise;
 		}
 
-		const request = fetchSchoolOptions().then(options => {
-			this.schoolOptionsCache = { expiresAt: Date.now() + SCHOOL_OPTIONS_CACHE_MS, options };
+		const request = fetchSchoolOptions(fetch, this.schoolSearchAbort.signal).then(options => {
+			if (!this.unloading) {
+				this.schoolOptionsCache = { expiresAt: Date.now() + SCHOOL_OPTIONS_CACHE_MS, options };
+			}
 			return options;
 		});
 		this.schoolOptionsPromise = request;
@@ -1111,6 +1201,9 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		const configErrors = validateAdapterConfig(this.config);
 		const recoverableSchoolSearchConfig = hasOnlyRecoverableSchoolSearchErrors(configErrors);
 		if (configErrors.length > 0 && !recoverableSchoolSearchConfig) {
+			if (await this.getObjectAsync(ACCOUNT_PROVENANCE_OBJECT)) {
+				await this.reconcileAccountIdentity();
+			}
 			this.log.error(`Invalid adapter configuration: ${configErrors.join('; ')}`);
 			this.terminate('Invalid adapter configuration', utils.EXIT_CODES.INVALID_ADAPTER_CONFIG);
 			return;
@@ -1118,10 +1211,11 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 
 		try {
 			await this.createObjectTree();
+			await this.reconcileAccountIdentity();
 			if (this.unloading) {
 				return;
 			}
-			this.subscribeStates(REFRESH_STATE);
+			await this.subscribeStatesAsync(REFRESH_STATE);
 			if (recoverableSchoolSearchConfig) {
 				const code = configErrors.includes(RECOVERABLE_SCHOOL_ID_ERROR)
 					? 'invalid-school-id'
@@ -1168,6 +1262,124 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		await this.ensureChannel(STUDENTS_BASE, 'Students');
 		for (const resource of Object.keys(RESOURCE_NAMES) as PortalResourceKind[]) {
 			await this.createResourceTree(resource, accountStatus, undefined, undefined, resource !== 'timetable');
+		}
+	}
+
+	/**
+	 * Keep account provenance in object native metadata, never in a public state or the logs.
+	 *
+	 * @param username Resolved login, if currently available.
+	 */
+	private async reconcileAccountIdentity(username?: string): Promise<void> {
+		const object = await this.getObjectAsync(ACCOUNT_PROVENANCE_OBJECT);
+		if (this.unloading) {
+			return;
+		}
+		if (object?.type !== 'channel') {
+			throw new Error('Missing account provenance object');
+		}
+		const previous = object.native.portalAccountProvenance as
+			{ salt?: string; config?: string; login?: string } | undefined;
+		const salt =
+			typeof previous?.salt === 'string' && /^[a-f0-9]{64}$/u.test(previous.salt)
+				? previous.salt
+				: randomBytes(32).toString('hex');
+		const fingerprint = (...values: string[]): string =>
+			createHash('sha256')
+				.update(JSON.stringify([salt, ...values]))
+				.digest('hex');
+		const config = this.hasConfiguredAccount() ? fingerprint(this.config.schoolId, this.config.credentialId) : '';
+		const login = username === undefined ? undefined : fingerprint(config, username);
+		const changed = !previous || previous.config !== config || (login !== undefined && previous.login !== login);
+		if (changed) {
+			this.clearAuthFailure();
+			await this.invalidateAccountValues();
+		}
+		if (this.unloading) {
+			return;
+		}
+		await this.extendObjectAsync(ACCOUNT_PROVENANCE_OBJECT, {
+			native: {
+				portalAccountProvenance: { salt, config, login: login ?? (changed ? '' : (previous?.login ?? '')) },
+			},
+		});
+	}
+
+	/** Invalidate current values only; retain objects, custom settings and history. */
+	private async invalidateAccountValues(): Promise<void> {
+		const prefix = `${this.namespace}.`;
+		const { rows } = await this.getObjectListAsync({ startkey: prefix, endkey: `${prefix}\uffff` });
+		const objects = new Map(rows.map(row => [row.id, row.value]));
+		for (const { id, value: object } of rows) {
+			if (this.unloading) {
+				return;
+			}
+			if (object.type !== 'state' || !id.startsWith(prefix)) {
+				continue;
+			}
+			const local = id.slice(prefix.length);
+			const field = local.split('.').at(-1);
+			const inResource =
+				Object.values(RESOURCE_BASES).some(base => local.startsWith(`${base}.`)) ||
+				local.startsWith('students.');
+			const summary = local === ACCOUNT_TYPE_STATE || local === ROOT_LAST_UPDATE_STATE;
+			if (!inResource && !summary) {
+				continue;
+			}
+			if (typeof object.native?.portalRecordFieldDisplayName === 'string') {
+				await this.setStateAsync(local, { val: null, ack: true });
+				continue;
+			}
+			const defaults: Record<string, string | number | boolean> = {
+				status: 'not-updated',
+				count: 0,
+				unreadCount: 0,
+				lastUpdate: 0,
+				json: '[]',
+				lessonCount: 0,
+				hasLessons: false,
+				schoolStart: '',
+				schoolEnd: '',
+				name: '',
+				school: '',
+				id: '',
+				accountType: '',
+				recordIds: '[]',
+				recordPaths: '{}',
+				pathMapping: '{}',
+				pendingTimetablePaths: '{}',
+				pendingRecordFieldMetadata: '{}',
+				dailyJsonDates: '[]',
+				sectionIds: '[]',
+			};
+			if (!field || !Object.hasOwn(defaults, field)) {
+				continue;
+			}
+			const expected = defaults[field];
+			const fixedBase =
+				Object.values(RESOURCE_BASES).some(base => local === `${base}.${field}`) ||
+				INBOX_CATEGORIES.some(category => local === `${INBOX_BASE}.${category}.${field}`);
+			const student = local.startsWith('students.') ? local.split('.')[1] : undefined;
+			const generatedLegacyParent =
+				student !== undefined &&
+				typeof objects.get(`${prefix}students.${student}`)?.native?.portalChildDisplayName === 'string';
+			const ownLegacy =
+				object.from === `system.adapter.${this.namespace}` &&
+				(generatedLegacyParent || local.startsWith('substitutions.') || local.startsWith('students.'));
+			// Legacy fixed states were created with these exact read-only defaults; do not clear unrelated objects.
+			const legacyDefault =
+				field === 'status' ? typeof object.common.def === 'string' : object.common.def === expected;
+			if (
+				object.native?.portalGeneratedState === true ||
+				((fixedBase || summary || ownLegacy) &&
+					Object.keys(object.native ?? {}).length === 0 &&
+					object.common.read === true &&
+					object.common.write === false &&
+					legacyDefault &&
+					object.common.type === typeof expected)
+			) {
+				await this.setAckState(local, expected);
+			}
 		}
 	}
 
@@ -1258,7 +1470,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 	}
 
 	private async ensureChannel(id: string, name: string): Promise<void> {
-		await this.ensureObject(id, { type: 'channel', common: { name }, native: {} });
+		await this.ensureObject(id, { type: 'channel', common: { name }, native: { portalGeneratedChannel: true } });
 	}
 
 	private async ensureChildChannel(id: string, name: string, legacyObjectId?: string): Promise<void> {
@@ -1281,6 +1493,9 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			return;
 		}
 
+		if (!this.isOwnedChildChannel(id, existing)) {
+			throw new Error('Unowned student channel collision');
+		}
 		const updatedName = getGeneratedObjectNameUpdate(
 			existing.common.name,
 			existing.native?.portalChildDisplayName,
@@ -1318,7 +1533,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				def: defaultValue,
 				...(unit ? { unit } : {}),
 			},
-			native: {},
+			native: { portalGeneratedState: true },
 		});
 		if (!(await this.getStateAsync(id))) {
 			await this.setAckState(id, defaultValue);
@@ -1343,6 +1558,42 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 
 	private async setAckState(id: string, value: string | number | boolean): Promise<void> {
 		await this.setStateAsync(id, { val: value, ack: true });
+	}
+
+	private isOwnedChildChannel(id: string, object: ioBroker.Object | null | undefined): boolean {
+		return (
+			object?.type === 'channel' &&
+			object._id === `${this.namespace}.${id}` &&
+			typeof object.native?.portalChildDisplayName === 'string'
+		);
+	}
+
+	private isOwnedPortalObject(fullId: string, object: ioBroker.Object): boolean {
+		return (
+			object._id === fullId &&
+			(object.from === `system.adapter.${this.namespace}` ||
+				object.native?.portalGeneratedChannel === true ||
+				object.native?.portalGeneratedState === true ||
+				typeof object.native?.portalChildDisplayName === 'string' ||
+				typeof object.native?.portalRecordDisplayName === 'string' ||
+				typeof object.native?.portalRecordFieldDisplayName === 'string')
+		);
+	}
+
+	private async deleteOwnedPortalTree(id: string, childRoot = false): Promise<void> {
+		const root = await this.getObjectAsync(id);
+		if (!root) {
+			return;
+		}
+		const fullId = `${this.namespace}.${id}`;
+		if (childRoot ? !this.isOwnedChildChannel(id, root) : !this.isOwnedPortalObject(fullId, root)) {
+			return;
+		}
+		const { rows } = await this.getObjectListAsync({ startkey: fullId, endkey: `${fullId}.\uffff` });
+		if (rows.some(row => row.id.startsWith(`${fullId}.`) && !this.isOwnedPortalObject(row.id, row.value))) {
+			throw new Error('Portal object contains unowned descendants');
+		}
+		await this.deleteObjectPreservingCustom(id, { recursive: true });
 	}
 
 	private async deleteObjectPreservingCustom(id: string, options?: ioBroker.DelObjectOptions): Promise<void> {
@@ -1419,6 +1670,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 	}
 
 	private async refreshAccount(): Promise<void> {
+		await this.reconcileAccountIdentity();
 		if (!this.hasConfiguredAccount()) {
 			await this.setNotConfiguredStatus();
 			return;
@@ -1458,13 +1710,20 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			if (this.unloading) {
 				return { connected: false, degraded: false, updated: false, lastError: '' };
 			}
-			if (
-				typeof credentials.values.login !== 'string' ||
-				credentials.values.login.length === 0 ||
-				typeof credentials.values.password !== 'string' ||
-				credentials.values.password.length === 0
-			) {
+			if (typeof credentials.values.login !== 'string' || credentials.values.login.length === 0) {
 				throw new CredentialUnavailableError();
+			}
+			// Resolve the current account before evaluating authentication backoff, even if its password is missing.
+			await this.reconcileAccountIdentity(credentials.values.login);
+			if (this.unloading) {
+				return { connected: false, degraded: false, updated: false, lastError: '' };
+			}
+			if (typeof credentials.values.password !== 'string' || credentials.values.password.length === 0) {
+				throw new CredentialUnavailableError();
+			}
+			if (Date.now() < this.nextAuthAttemptAt) {
+				await this.markAccountUnavailable('authentication-error', 'authentication-backoff');
+				return { connected: false, degraded: true, updated: false, lastError: 'authentication-backoff' };
 			}
 			session = new PortalSession({
 				schoolId: this.config.schoolId,
@@ -1475,11 +1734,30 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 					return timer === undefined ? undefined : () => this.clearTimeout(timer);
 				},
 			});
-		} catch {
+		} catch (error) {
+			if (!this.unloading) {
+				// A temporary credentials-store error alone is not proof of invalid configuration.
+				let unusable =
+					error instanceof CredentialUnavailableError ||
+					(error instanceof PortalSessionError && error.code === 'invalid-config');
+				if (!unusable) {
+					try {
+						unusable = (await this.getForeignObjectAsync(this.config.credentialId)) === null;
+					} catch {
+						// A failed object-store lookup cannot establish that the credential is missing.
+					}
+				}
+				if (unusable && !this.unloading) {
+					this.recordAuthFailure('credentialUnavailable');
+				}
+			}
 			await this.markAccountUnavailable('credential-unavailable');
 			return { connected: false, degraded: true, updated: false, lastError: 'credential-unavailable' };
 		}
 
+		if (this.authFailure?.kind === 'credentialUnavailable') {
+			this.clearAuthFailure();
+		}
 		this.activeSessions.add(session);
 		try {
 			await session.authenticate();
@@ -1507,6 +1785,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			if (this.unloading) {
 				return { connected: true, degraded, updated: successfulResources > 0, lastError };
 			}
+			this.clearAuthFailure();
 			const updated = successfulResources > 0;
 			if (updated) {
 				await this.setAckState(ROOT_LAST_UPDATE_STATE, Date.now());
@@ -1517,8 +1796,15 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		} catch (error) {
 			const portalError = error instanceof PortalSessionError ? error : undefined;
 			const code = portalError?.code ?? 'internal-error';
+			if (!this.unloading && isRejectedAuthentication(error)) {
+				this.recordAuthFailure('loginRejected');
+			} else if (!this.unloading) {
+				this.clearAuthFailure();
+			}
 			const status =
-				code === 'authentication-failed' || code === 'handshake-failed' ? 'authentication-error' : code;
+				code === 'authentication-failed' || code === 'handshake-failed' || code === 'session-lost'
+					? 'authentication-error'
+					: code;
 			const httpStatus =
 				portalError?.httpStatus &&
 				Number.isInteger(portalError.httpStatus) &&
@@ -1558,6 +1844,9 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		const base = getResourceBase(resource);
 		try {
 			const response = await read();
+			if (response.classification === 'session-expired') {
+				throw new PortalSessionError('session-lost');
+			}
 			if (response.classification !== 'success') {
 				const diagnosticCode =
 					typeof response.diagnosticCode === 'string' && /^[a-z0-9-]{1,96}$/u.test(response.diagnosticCode)
@@ -1685,6 +1974,14 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			await this.setAckState(`${base}.lastUpdate`, updatedAt);
 			return { success: true, degraded: cleanupPendingAny, status };
 		} catch (error) {
+			if (
+				error instanceof PortalSessionError &&
+				(error.code === 'authentication-failed' ||
+					error.code === 'session-lost' ||
+					error.code === 'handshake-failed')
+			) {
+				throw error;
+			}
 			const status =
 				error instanceof PortalSessionError
 					? error.diagnosticCode
@@ -2126,7 +2423,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		for (const { child, childPath } of children) {
 			const timetableBase = `${STUDENTS_BASE}.${childPath}.timetable`;
 			try {
-				await this.deleteObjectPreservingCustom(`${timetableBase}.records`, { recursive: true });
+				await this.cleanLegacyRecordContainer(`${timetableBase}.records`);
 			} catch {
 				cleanupByChild.set(child.id, true);
 			}
@@ -2166,7 +2463,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 					continue;
 				}
 				try {
-					await this.deleteObjectPreservingCustom(`${childBase}.${oldPath}`, { recursive: true });
+					await this.deleteOwnedPortalTree(`${childBase}.${oldPath}`, true);
 				} catch {
 					remainingPaths.push(oldPath);
 					failedCleanup.add(child.id);
@@ -2175,7 +2472,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 
 			if (!currentChildIds.has(child.id) && remainingPaths.length === 0) {
 				try {
-					await this.deleteObjectPreservingCustom(`${childBase}.${childPath}`, { recursive: true });
+					await this.deleteOwnedPortalTree(`${childBase}.${childPath}`, true);
 					mapping.delete(child.id);
 					pendingPaths.delete(child.id);
 					continue;
@@ -2297,7 +2594,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			pathReservations.set(`reserved:${path}`, { ownerId: `reserved:${path}`, path, fixed: true });
 		}
 		const addPathReservation = async (sourceId: string, path: string): Promise<void> => {
-			if (await this.getObjectAsync(`${base}.${path}`)) {
+			if (this.isOwnedChildChannel(`${base}.${path}`, await this.getObjectAsync(`${base}.${path}`))) {
 				pathReservations.set(`${sourceId}:${path}`, { ownerId: sourceId, path });
 			}
 		};
@@ -2317,6 +2614,25 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		for (const child of children) {
 			if (!previousPaths.has(child.id)) {
 				await addPathReservation(child.id, child.id);
+			}
+		}
+		const knownChildren = new Map<string, string>();
+		for (const reservation of pathReservations.values()) {
+			if (
+				!reservation.fixed &&
+				typeof (await this.getObjectAsync(`${base}.${reservation.path}`))?.native?.portalChildDisplayName ===
+					'string'
+			) {
+				knownChildren.set(reservation.path, reservation.ownerId);
+			}
+		}
+		for (const reservation of await this.reserveUnownedRecordPaths(base, knownChildren)) {
+			if (
+				![...pathReservations.values()].some(
+					existing => existing.fixed && existing.path.toLowerCase() === reservation.path.toLowerCase(),
+				)
+			) {
+				pathReservations.set(`unowned:${reservation.path}`, reservation);
 			}
 		}
 		const childPaths = allocateSegmentsWithReservations(pathEntries, [...pathReservations.values()]);
@@ -2404,7 +2720,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				const failedSectionDeletions: string[] = [];
 				for (const section of sectionPlan.staleIds) {
 					try {
-						await this.deleteObjectPreservingCustom(`${lessonsBase}.${section}`, { recursive: true });
+						await this.deleteOwnedPortalTree(`${lessonsBase}.${section}`);
 					} catch {
 						failedSectionDeletions.push(section);
 					}
@@ -2442,14 +2758,17 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				oldPaths.add(mappedPath);
 			} else if (
 				(previousIds.includes(sourceId) || childIds.has(sourceId)) &&
-				(await this.getObjectAsync(`${base}.${sourceId}`))
+				this.isOwnedChildChannel(`${base}.${sourceId}`, await this.getObjectAsync(`${base}.${sourceId}`))
 			) {
 				oldPaths.add(sourceId);
 			}
 
 			const pendingForSource: string[] = [];
 			for (const oldPath of oldPaths) {
-				if (oldPath === currentPath || !(await this.getObjectAsync(`${base}.${oldPath}`))) {
+				if (
+					oldPath === currentPath ||
+					!this.isOwnedChildChannel(`${base}.${oldPath}`, await this.getObjectAsync(`${base}.${oldPath}`))
+				) {
 					continue;
 				}
 				const oldChildBase = `${base}.${oldPath}`;
@@ -2460,7 +2779,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 					pendingForSource.push(oldPath);
 					for (const suffix of ['info', 'lessons']) {
 						try {
-							await this.deleteObjectPreservingCustom(`${oldChildBase}.${suffix}`, { recursive: true });
+							await this.deleteOwnedPortalTree(`${oldChildBase}.${suffix}`);
 						} catch {
 							cleanupPending = true;
 						}
@@ -2468,7 +2787,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 					continue;
 				}
 				try {
-					await this.deleteObjectPreservingCustom(oldChildBase, { recursive: true });
+					await this.deleteOwnedPortalTree(oldChildBase, true);
 				} catch {
 					pendingForSource.push(oldPath);
 					cleanupPending = true;
@@ -2491,6 +2810,70 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		return cleanupPending || [...nextPendingPaths.keys()].some(sourceId => !childIds.has(sourceId));
 	}
 
+	private isOwnedRecordChannel(object: ioBroker.Object | null | undefined): boolean {
+		return (
+			!!object &&
+			(object.type === 'channel' || !object.type) &&
+			(typeof object.native?.portalRecordDisplayName === 'string' ||
+				Array.isArray(object.native?.portalRecordFieldIds))
+		);
+	}
+
+	private async reserveUnownedRecordPaths(
+		base: string,
+		known: ReadonlyMap<string, string>,
+	): Promise<PathReservation[]> {
+		const prefix = `${this.namespace}.${base}.`;
+		const { rows } = await this.getObjectListAsync({ startkey: prefix, endkey: `${prefix}\uffff` });
+		const reservations = new Map<string, PathReservation>();
+		const owned = new Set(
+			rows
+				.filter(
+					row =>
+						row.id.startsWith(prefix) &&
+						!row.id.slice(prefix.length).includes('.') &&
+						this.isOwnedRecordChannel(row.value),
+				)
+				.map(row => row.id.slice(prefix.length)),
+		);
+		for (const { id } of rows) {
+			if (!id.startsWith(prefix)) {
+				continue;
+			}
+			const path = id.slice(prefix.length).split('.')[0];
+			if (known.has(path) || owned.has(path)) {
+				continue;
+			}
+			reservations.set(path.toLowerCase(), { ownerId: `unowned:${path}`, path, fixed: true });
+		}
+		return [...reservations.values()];
+	}
+
+	private async deleteOwnedRecordChannel(id: string): Promise<void> {
+		const object = await this.getObjectAsync(id);
+		if (!object || !this.isOwnedRecordChannel(object)) {
+			return;
+		}
+		const fullId = `${this.namespace}.${id}`;
+		const { rows } = await this.getObjectListAsync({ startkey: fullId, endkey: `${fullId}.\uffff` });
+		if (
+			rows.some(
+				row =>
+					row.id !== fullId &&
+					row.id.startsWith(`${fullId}.`) &&
+					(row.value.type !== 'state' || typeof row.value.native?.portalRecordFieldDisplayName !== 'string'),
+			)
+		) {
+			// Never recursively delete a user-created descendant of a generated record.
+			await this.cleanTrackedRecordFields(
+				id,
+				Array.isArray(object.native?.portalRecordFieldIds) ? object.native.portalRecordFieldIds : [],
+			);
+			return;
+		}
+		await this.deleteObjectPreservingCustom(id, { recursive: true });
+	}
+
 	private async commitRecordChannel(
 		base: string,
 		record: PortalRecord,
@@ -2509,6 +2892,9 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				? displayName.replace(/^Personal timetable — /u, '')
 				: displayName;
 		const existing = await this.getObjectAsync(channelId);
+		if (existing && !this.isOwnedRecordChannel(existing)) {
+			throw new Error('Unowned record channel collision');
+		}
 		let objectName = preferredLegacyName ?? generatedDisplayName;
 		if (preferredLegacyName === undefined && (!existing || pathReassigned)) {
 			for (const legacyObjectId of legacyObjectIds) {
@@ -2526,7 +2912,10 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				const hasRecordMetadata =
 					typeof legacyObject?.native?.portalRecordDisplayName === 'string' ||
 					Array.isArray(legacyObject?.native?.portalRecordFieldIds);
-				const legacyName = isReservedFixedObject && !hasRecordMetadata ? undefined : legacyObject?.common?.name;
+				const legacyName =
+					!hasRecordMetadata || (isReservedFixedObject && !this.isOwnedRecordChannel(legacyObject))
+						? undefined
+						: legacyObject?.common?.name;
 				if (
 					isStringOrTranslated(legacyName) &&
 					legacyName !== legacyObject?.native?.portalRecordDisplayName &&
@@ -2605,7 +2994,10 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				continue;
 			}
 			try {
-				await this.deleteObjectPreservingCustom(`${channelId}.${fieldId}`, { recursive: true });
+				const field = await this.getObjectAsync(`${channelId}.${fieldId}`);
+				if (field?.type === 'state' && typeof field.native?.portalRecordFieldDisplayName === 'string') {
+					await this.deleteObjectPreservingCustom(`${channelId}.${fieldId}`);
+				}
 			} catch {
 				failedFieldDeletions.push(fieldId);
 			}
@@ -2628,11 +3020,19 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		pathReassigned = false,
 	): Promise<void> {
 		const existing = await this.getObjectAsync(id);
+		if (
+			existing &&
+			(existing.type !== 'state' || typeof existing.native?.portalRecordFieldDisplayName !== 'string')
+		) {
+			throw new Error('Unowned record field collision');
+		}
 		if (!existing) {
 			const legacy = legacyId ? await this.getObjectAsync(legacyId) : undefined;
-			const previousName = legacy?.type === 'state' ? legacy.common.name : undefined;
+			const ownedLegacy =
+				legacy?.type === 'state' && typeof legacy.native?.portalRecordFieldDisplayName === 'string';
+			const previousName = ownedLegacy ? legacy.common.name : undefined;
 			const previousGeneratedName = legacy?.native?.portalRecordFieldDisplayName;
-			const custom = legacy?.type === 'state' ? legacy.common.custom : undefined;
+			const custom = ownedLegacy ? legacy.common.custom : undefined;
 			const legacyCustom =
 				typeof custom === 'object' && custom !== null && !Array.isArray(custom) ? custom : undefined;
 			const name =
@@ -2705,7 +3105,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		const failedDeletions: string[] = [];
 		for (const id of plan.staleIds) {
 			try {
-				await this.deleteObjectPreservingCustom(`${base}.${id}`, { recursive: true });
+				await this.deleteOwnedRecordChannel(`${base}.${id}`);
 			} catch {
 				failedDeletions.push(id);
 			}
@@ -2727,6 +3127,20 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		await this.cleanTrackedRecordFields(id, tracked, protectedFields);
 	}
 
+	private async cleanLegacyRecordContainer(id: string): Promise<void> {
+		const prefix = `${this.namespace}.${id}.`;
+		const { rows } = await this.getObjectListAsync({ startkey: prefix, endkey: `${prefix}\uffff` });
+		for (const { id: fullId, value } of rows) {
+			if (
+				fullId.startsWith(prefix) &&
+				!fullId.slice(prefix.length).includes('.') &&
+				this.isOwnedRecordChannel(value)
+			) {
+				await this.deleteOwnedRecordChannel(fullId.slice(this.namespace.length + 1));
+			}
+		}
+	}
+
 	private async cleanTrackedLegacyRecordChannel(id: string): Promise<void> {
 		const channel = await this.getObjectAsync(id);
 		const tracked: unknown = channel?.native?.portalRecordFieldIds;
@@ -2740,7 +3154,11 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		}
 		await this.cleanTrackedRecordFields(id, tracked);
 		// The record may have user-created descendants, which are not ours to delete.
-		await this.deleteObjectPreservingCustom(id);
+		const prefix = `${this.namespace}.${id}.`;
+		const { rows } = await this.getObjectListAsync({ startkey: prefix, endkey: `${prefix}\uffff` });
+		if (!rows.some(row => row.id.startsWith(prefix))) {
+			await this.deleteObjectPreservingCustom(id);
+		}
 	}
 
 	private async cleanTrackedRecordFields(
@@ -2829,6 +3247,27 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		const dailyGroups = substitutionWindow ? groupDailySubstitutionRows(records, substitutionWindow) : undefined;
 		const substitutionRecordPaths =
 			dailyGroups && substitutionWindow ? getSubstitutionRecordPaths(records, substitutionWindow) : undefined;
+		if (substitutionRecordPaths) {
+			const used = new Set([...substitutionRecordPaths.values()].map(path => path.toLowerCase()));
+			for (const [sourceId, path] of substitutionRecordPaths) {
+				const [parent, segment] = path.split('.');
+				const blocked = new Set(
+					(await this.reserveUnownedRecordPaths(`${base}.${parent}`, new Map())).map(r =>
+						r.path.toLowerCase(),
+					),
+				);
+				if (!blocked.has(segment.toLowerCase())) {
+					continue;
+				}
+				let suffix = 2;
+				while (blocked.has(`${segment}-${suffix}`) || used.has(`${parent}.${segment}-${suffix}`)) {
+					suffix++;
+				}
+				const replacement = `${parent}.${segment}-${suffix}`;
+				used.add(replacement);
+				substitutionRecordPaths.set(sourceId, replacement);
+			}
+		}
 		const currentPreviousPaths = new Map<string, string>();
 		const reassignedSourceIds = new Set<string>();
 		if (dailyGroups && substitutionRecordPaths) {
@@ -3049,18 +3488,36 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			const paths = previousPaths.get(sourceId) ?? [sourceId];
 			for (const path of paths) {
 				const object = await this.getObjectAsync(`${base}.${path}`);
-				if (object) {
+				if (this.isOwnedRecordChannel(object)) {
 					pathReservations.push({ ownerId: sourceId, path });
 				}
-				if (object?.type === 'channel' && !existingChannels.has(path)) {
+				if (this.isOwnedRecordChannel(object) && !existingChannels.has(path)) {
 					existingChannels.set(path, sourceId);
 				}
 			}
 		}
+		pathReservations.push(
+			...(await this.reserveUnownedRecordPaths(base, existingChannels)).filter(
+				r => !reservedFixedPaths.has(r.path.toLowerCase()),
+			),
+		);
 		const retainedPaths = new Map<string, string>();
 		if (!substitutionWindow) {
 			const legacyProfileIds = resource === 'account' ? await this.readLegacyProfileIds(base) : undefined;
 			for (const [index, record] of records.entries()) {
+				const { sourceId } = pathEntries[index];
+				const prior = previousPaths.get(sourceId)?.[0];
+				if (
+					prior &&
+					existingChannels.get(prior) === sourceId &&
+					!reservedFixedPaths.has(prior.toLowerCase()) &&
+					(await this.getObjectAsync(`${base}.${prior}`))?.native?.portalRecordDisplayName ===
+						getReadableRecordName(record)
+				) {
+					retainedPaths.set(sourceId, prior);
+					reservedFixedPaths.add(prior.toLowerCase());
+					continue;
+				}
 				if (
 					resource !== 'account' &&
 					(record.format !== 'html' ||
@@ -3069,7 +3526,6 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				) {
 					continue;
 				}
-				const { sourceId } = pathEntries[index];
 				const ownerId = previousPaths.has(sourceId) ? sourceId : (legacyProfileIds?.get(sourceId) ?? sourceId);
 				const path = previousPaths
 					.get(ownerId)
@@ -3224,7 +3680,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 							await this.cleanTrackedLegacyRecordChannel(id);
 						}
 					} else {
-						await this.deleteObjectPreservingCustom(id, { recursive: true });
+						await this.deleteOwnedRecordChannel(id);
 					}
 				} catch {
 					cleanupPending = true;
@@ -3236,7 +3692,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 		}
 		if (!currentSegments.has('records')) {
 			try {
-				await this.deleteObjectPreservingCustom(`${base}.records`, { recursive: true });
+				await this.cleanLegacyRecordContainer(`${base}.records`);
 			} catch {
 				cleanupPending = true;
 			}
@@ -3286,7 +3742,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 				continue;
 			}
 			try {
-				await this.deleteObjectPreservingCustom(`${base}.${date}`, { recursive: true });
+				await this.deleteOwnedPortalTree(`${base}.${date}`);
 			} catch {
 				failedDeletions.push(date);
 			}
@@ -3434,6 +3890,7 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 
 	private async onUnload(callback: () => void): Promise<void> {
 		this.unloading = true;
+		this.schoolSearchAbort.abort();
 		this.cancelRefreshTimer();
 		for (const session of this.activeSessions) {
 			session.close();

@@ -10,7 +10,7 @@ import type {
 	PortalRecord,
 	PortalResourceKind,
 } from './portal-parser';
-import type { PortalResponse } from './portal-session';
+import { PortalSession, PortalSessionError, type PortalResponse } from './portal-session';
 import { allocateIdPathSegments } from './id-path-segments';
 import { getPortalDateWindow, type PortalDateWindow } from './portal-dates';
 import type { SchoolOption } from './portal-school-directory';
@@ -27,6 +27,9 @@ moduleLoader._load = function (request, parent, isMain) {
 		return {
 			Adapter: class {
 				on(): void {}
+			},
+			Credentials: {
+				getCredentials: () => Promise.resolve({ values: { login: 'synthetic', password: 'synthetic' } }),
 			},
 		};
 	}
@@ -49,11 +52,13 @@ interface TestAdapter {
 	onMessage(message: ioBroker.Message): void;
 	onUnload(callback: () => void): Promise<void>;
 	refreshAccount(): Promise<void>;
-	updateAccount(): Promise<{ connected: boolean; degraded: boolean; updated: boolean; lastError: string }>;
+	updateAccount(
+		dateWindow?: PortalDateWindow,
+	): Promise<{ connected: boolean; degraded: boolean; updated: boolean; lastError: string }>;
 	activeRefresh: Promise<void> | null;
 	setTimeout(callback: () => void, delay: number): ioBroker.Timeout;
 	clearTimeout(timer: ioBroker.Timeout): void;
-	subscribeStates(id: string): void;
+	subscribeStatesAsync(id: string): Promise<void>;
 	getSchoolOptions(): Promise<SchoolOption[]>;
 	sendTo(from: string, command: string, message: unknown, callback?: unknown): void;
 	getObjectListAsync(params: { startkey?: string; endkey?: string }): Promise<{
@@ -79,6 +84,7 @@ interface TestAdapter {
 		}[],
 	): Promise<boolean>;
 	createObjectTree(): Promise<void>;
+	reconcileAccountIdentity(username?: string): Promise<void>;
 	getBerlinToday(): string;
 	refreshResource(
 		resource: PortalResourceKind,
@@ -108,7 +114,10 @@ function makeTestAdapter(): {
 	const objects = new Map<string, StoredObject>();
 	const states = new Map<string, ioBroker.State>();
 	const subscriptions: string[] = [];
-	adapter.subscribeStates = id => subscriptions.push(id);
+	adapter.subscribeStatesAsync = id => {
+		subscriptions.push(id);
+		return Promise.resolve();
+	};
 
 	adapter.getObjectAsync = id => {
 		const object = objects.get(id);
@@ -325,6 +334,96 @@ describe('manual refresh state', () => {
 	});
 });
 
+describe('terminal account authentication', () => {
+	it('stops after the first expired session and reports disconnected', async () => {
+		const { adapter, states } = makeTestAdapter();
+		await adapter.createObjectTree();
+		const originalAuthenticate = PortalSession.prototype.authenticate;
+		const originalGet = PortalSession.prototype.get;
+		let reads = 0;
+		try {
+			PortalSession.prototype.authenticate = () => Promise.resolve();
+			PortalSession.prototype.get = () => {
+				reads++;
+				return Promise.resolve({
+					status: 401,
+					classification: 'session-expired',
+					contentType: null,
+					body: new Uint8Array(),
+				});
+			};
+			await adapter.refreshAccount();
+			expect(reads).to.equal(1);
+			expect(states.get('info.connection')?.val).to.equal(false);
+		} finally {
+			PortalSession.prototype.authenticate = originalAuthenticate;
+			PortalSession.prototype.get = originalGet;
+		}
+	});
+
+	it('limits repeated rejected authentication, reports sustained failure and clears on recovery', async () => {
+		const { adapter, states } = makeTestAdapter();
+		await adapter.createObjectTree();
+		const originalAuthenticate = PortalSession.prototype.authenticate;
+		const originalGet = PortalSession.prototype.get;
+		const originalPost = PortalSession.prototype.postRead;
+		const originalNow = Date.now;
+		let now = 100000;
+		let logins = 0;
+		const responses: unknown[] = [];
+		adapter.sendTo = (_from, _command, message) => responses.push(message);
+		const health = (): void =>
+			adapter.onMessage({
+				command: 'getHealth',
+				from: 'admin.0',
+				callback: 1,
+				message: {},
+			} as unknown as ioBroker.Message);
+		try {
+			Date.now = () => now;
+			PortalSession.prototype.authenticate = () => {
+				logins++;
+				return Promise.reject(new PortalSessionError('authentication-failed', 'connect-auth-rejected', 403));
+			};
+			await adapter.refreshAccount();
+			health();
+			expect(responses.pop()).to.deep.equal({ findings: [] });
+			now += 60_000;
+			await adapter.refreshAccount();
+			health();
+			expect(responses.pop()).to.have.property('findings').with.length(1);
+			await adapter.refreshAccount();
+			expect(logins).to.equal(2);
+			// A changed account must not inherit the previous account's retry delay or health finding.
+			adapter.config.credentialId = 'system.credentials.other-credential';
+			await adapter.refreshAccount();
+			expect(logins).to.equal(3);
+			health();
+			expect(responses.pop()).to.deep.equal({ findings: [] });
+			now += 60_001;
+			PortalSession.prototype.authenticate = () => Promise.resolve();
+			const unavailable = (): Promise<PortalResponse> =>
+				Promise.resolve({
+					status: 403,
+					classification: 'forbidden',
+					contentType: null,
+					body: new Uint8Array(),
+				});
+			PortalSession.prototype.get = unavailable;
+			PortalSession.prototype.postRead = unavailable;
+			await adapter.refreshAccount();
+			expect(states.get('info.connection')?.val).to.equal(true);
+			health();
+			expect(responses.pop()).to.deep.equal({ findings: [] });
+		} finally {
+			Date.now = originalNow;
+			PortalSession.prototype.authenticate = originalAuthenticate;
+			PortalSession.prototype.get = originalGet;
+			PortalSession.prototype.postRead = originalPost;
+		}
+	});
+});
+
 describe('school search messaging', () => {
 	it('catches processing failures and responds only once with an empty result', async () => {
 		const { adapter } = makeTestAdapter();
@@ -336,11 +435,37 @@ describe('school search messaging', () => {
 			command: 'searchSchools',
 			from: 'admin.0',
 			callback: 1,
-			message: { query: 'school' },
+			message: { query: 'school', selectedSchoolId: '' },
 		} as unknown as ioBroker.Message);
 		await new Promise(resolve => setTimeout(resolve, 0));
 
 		expect(responses).to.deep.equal([[]]);
+	});
+
+	it('retains the selected ID when the directory is unavailable and drops post-unload callbacks', async () => {
+		const { adapter } = makeTestAdapter();
+		const responses: unknown[] = [];
+		adapter.sendTo = (_from, _command, message) => responses.push(message);
+		const message = {
+			command: 'searchSchools',
+			from: 'admin.0',
+			callback: 1,
+			message: { query: 'new', selectedSchoolId: '5202' },
+		} as unknown as ioBroker.Message;
+		adapter.getSchoolOptions = () => Promise.reject(new Error('unavailable'));
+		adapter.onMessage(message);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(responses).to.deep.equal([[{ value: '5202', label: '5202' }]]);
+		let finish!: (options: SchoolOption[]) => void;
+		adapter.getSchoolOptions = () =>
+			new Promise(resolve => {
+				finish = resolve;
+			});
+		adapter.onMessage(message);
+		await adapter.onUnload(() => undefined);
+		finish([{ value: '5202', label: 'School' }]);
+		await new Promise(resolve => setTimeout(resolve, 0));
+		expect(responses).to.have.length(1);
 	});
 
 	it('contains synchronous send failures without attempting a second response', async () => {
@@ -356,7 +481,7 @@ describe('school search messaging', () => {
 			command: 'searchSchools',
 			from: 'admin.0',
 			callback: 1,
-			message: { query: 'school' },
+			message: { query: 'school', selectedSchoolId: '' },
 		} as unknown as ioBroker.Message);
 		await new Promise(resolve => setTimeout(resolve, 0));
 
@@ -378,7 +503,7 @@ function makePollingAdapter(): ReturnType<typeof makeTestAdapter> & {
 	adapter.clearTimeout = timer => {
 		timers.delete(timer);
 	};
-	adapter.subscribeStates = () => undefined;
+	adapter.subscribeStatesAsync = () => Promise.resolve();
 	adapter.terminate = () => {
 		throw new Error('Adapter unexpectedly terminated');
 	};
@@ -442,6 +567,8 @@ describe('completion-based refresh scheduling', () => {
 	it('keeps polling after an unknown substitution response without advancing lastUpdate', async () => {
 		const { adapter, states, timers } = makePollingAdapter();
 		adapter.config.refreshIntervalMinutes = 5;
+		await adapter.createObjectTree();
+		await adapter.reconcileAccountIdentity('test-user');
 		const previousUpdate = Date.parse('2026-11-18T22:25:23.000Z');
 		states.set('info.lastUpdate', state(previousUpdate));
 		let runs = 0;
@@ -547,6 +674,13 @@ describe('new root object tree', () => {
 		const { adapter, objects, states } = makeTestAdapter();
 		const childId = 'a'.repeat(64);
 		const childBase = readableChildBase(childId, 'Student Alpha');
+		objects.set(childBase, {
+			_id: childBase,
+			type: 'channel',
+			common: { name: 'Student Alpha' },
+			native: { portalChildDisplayName: 'Student Alpha' },
+		});
+		states.set('students.pathMapping', state(JSON.stringify({ [childId]: childBase.slice('students.'.length) })));
 		const seededStateIds = [
 			'info.lastUpdate',
 			'files.lastUpdate',
@@ -985,7 +1119,7 @@ describe('compact resource records', () => {
 			_id: `${base}.records`,
 			type: 'channel',
 			common: { name: 'Legacy records' },
-			native: {},
+			native: { portalGeneratedChannel: true },
 		});
 		const response: PortalResponse = {
 			status: 200,
@@ -1023,7 +1157,7 @@ describe('compact resource records', () => {
 			expect(objects.get(`${base}.${fixedName}`)?.type, fixedName).to.equal('state');
 			expect(objects.has(`${base}.${fixedName}.record_json`), fixedName).to.equal(false);
 		}
-		expect(objects.has(`${base}.records`)).to.equal(false);
+		expect(objects.has(`${base}.records`)).to.equal(true); // Unmarked container is not proven adapter-owned.
 		const firstPathMapping = states.get(`${base}.recordPaths`)?.val;
 		const repeated = await adapter.refreshResource(
 			'file-metadata',
@@ -1151,7 +1285,7 @@ describe('compact resource records', () => {
 				_id: id,
 				type: 'state',
 				common: { name: fieldId },
-				native: {},
+				native: fieldId === 'untracked' ? {} : { portalRecordFieldDisplayName: fieldId },
 			});
 			states.set(id, state(fieldId));
 		}
@@ -1226,8 +1360,18 @@ describe('automatic cleanup', () => {
 		const oldDate = '2026-11-09';
 		const channel = `substitutions.${oldDate}`;
 		const field = `${channel}.portal-record.subject`;
-		objects.set(channel, { _id: channel, type: 'channel', common: { name: oldDate }, native: {} });
-		objects.set(field, { _id: field, type: 'state', common: { name: 'Subject', custom }, native: {} });
+		objects.set(channel, {
+			_id: channel,
+			type: 'channel',
+			common: { name: oldDate },
+			native: { portalGeneratedChannel: true },
+		});
+		objects.set(field, {
+			_id: field,
+			type: 'state',
+			common: { name: 'Subject', custom },
+			native: { portalRecordFieldDisplayName: 'Subject' },
+		});
 		states.set(field, state('Mathematics'));
 		states.set('substitutions.dailyJsonDates', state(JSON.stringify([oldDate])));
 		const refresh = (): ReturnType<TestAdapter['refreshResource']> =>
@@ -1253,6 +1397,38 @@ describe('automatic cleanup', () => {
 		expect((await refresh()).status).to.equal('complete');
 		expect(objects.has(channel)).to.equal(false);
 		expect(objects.has(field)).to.equal(false);
+	});
+
+	it('preserves unowned dated and section objects even when a stale manifest names them', async () => {
+		const { adapter, objects, states } = makeTestAdapter();
+		await adapter.createObjectTree();
+		const dated = 'substitutions.2026-11-09';
+		objects.set(dated, { _id: dated, type: 'channel', common: { name: 'Manual date' }, native: {} });
+		objects.set(`${dated}.note`, { _id: `${dated}.note`, type: 'state', common: { name: 'Note' }, native: {} });
+		states.set(`${dated}.note`, state('Manual date note'));
+		states.set('substitutions.dailyJsonDates', state('["2026-11-09"]'));
+		const response: PortalResponse = {
+			status: 200,
+			classification: 'success',
+			contentType: 'application/json',
+			body: Buffer.from('[]'),
+		};
+		await adapter.refreshResource(
+			'substitutions',
+			() => Promise.resolve(response),
+			() => ({ status: 'complete', kind: 'substitutions', records: [], groups: [] }),
+			BEFORE_TEST_SUBSTITUTION_DATES,
+		);
+		expect(states.get(`${dated}.note`)?.val).to.equal('Manual date note');
+		const childId = 'a'.repeat(64);
+		await adapter.commitChildLessons([childWithRecords(childId, 'Student', [])]);
+		const section = `${readableChildBase(childId, 'Student')}.lessons.exams`;
+		objects.set(section, { _id: section, type: 'channel', common: { name: 'Manual exams' }, native: {} });
+		objects.set(`${section}.note`, { _id: `${section}.note`, type: 'state', common: { name: 'Note' }, native: {} });
+		states.set(`${section}.note`, state('Manual section note'));
+		states.set(`${readableChildBase(childId, 'Student')}.lessons.sectionIds`, state('["exams"]'));
+		await adapter.commitChildLessons([childWithRecords(childId, 'Student', [])]);
+		expect(states.get(`${section}.note`)?.val).to.equal('Manual section note');
 	});
 });
 
@@ -1792,14 +1968,18 @@ describe('non-compacted resource records', () => {
 		const staleRecordId = `${prefix}.2026-11-12.portal-record`;
 		const staleRecord = objects.get(staleRecordId);
 		objects.set(staleRecordId, {
-			...(staleRecord ?? { type: 'channel', common: {}, native: {} }),
+			...(staleRecord ?? {
+				type: 'channel',
+				common: {},
+				native: { portalRecordDisplayName: 'Old slot', portalRecordFieldIds: ['subject'] },
+			}),
 			_id: staleRecordId,
 			common: { ...staleRecord?.common, name: 'Old slot label' },
 		});
 		const staleSubjectId = `${staleRecordId}.subject`;
 		const staleSubject = objects.get(staleSubjectId);
 		objects.set(staleSubjectId, {
-			...(staleSubject ?? { type: 'state', common: {}, native: {} }),
+			...(staleSubject ?? { type: 'state', common: {}, native: { portalRecordFieldDisplayName: 'Subject' } }),
 			_id: staleSubjectId,
 			common: { ...staleSubject?.common, name: 'Old subject label', custom: { 'test.0': { enabled: true } } },
 		});
@@ -2089,18 +2269,18 @@ describe('inbox header categorization', () => {
 		expect(states.get(fieldId)?.val).to.equal('Legacy subject');
 
 		const first = await refresh({ status: 'complete', kind: 'messages', records: [record], groups: [] });
-		expect(first).to.deep.equal({ success: true, degraded: true, status: 'complete-cleanup-pending' });
+		expect(first).to.deep.equal({ success: true, degraded: false, status: 'complete' });
 		const paths = JSON.parse(String(states.get(`${base}.recordPaths`)?.val)) as Record<string, string[]>;
 		const currentPath = paths[sourceId]?.find(path => path.toLowerCase() !== 'recordids');
-		expect(paths).to.deep.equal({ [sourceId]: [currentPath, 'recordids'] });
+		expect(paths).to.deep.equal({ [sourceId]: [currentPath] });
 		expect(states.get(`${base}.${currentPath}.subject`)?.val).to.equal('recordIds');
 		expect(objects.has(legacyId)).to.equal(true);
 
 		const second = await refresh({ status: 'complete', kind: 'messages', records: [], groups: [] });
 		expect(second).to.deep.equal({ success: true, degraded: false, status: 'complete' });
-		expect(deletionAttempts).to.equal(2);
+		expect(deletionAttempts).to.equal(0);
 		expect(deletedIds).not.to.include(aliasId);
-		expect(objects.has(legacyId)).to.equal(false);
+		expect(objects.has(legacyId)).to.equal(true);
 		expect(objects.has(fieldId)).to.equal(false);
 		expect(states.has(fieldId)).to.equal(false);
 		expect(objects.get(`${base}.recordIds`)?.type).to.equal('state');
@@ -2136,6 +2316,55 @@ describe('inbox header categorization', () => {
 });
 
 describe('parent child lesson object synchronization', () => {
+	it('preserves an unrelated child at the canonical source ID and user descendants of a previously generated child', async () => {
+		const { adapter, objects, states } = makeTestAdapter();
+		const childId = 'a'.repeat(64);
+		const canonical = `students.${childId}`;
+		objects.set(canonical, { _id: canonical, type: 'channel', common: { name: 'Manual channel' }, native: {} });
+		objects.set(`${canonical}.note`, {
+			_id: `${canonical}.note`,
+			type: 'state',
+			common: { name: 'Note' },
+			native: {},
+		});
+		states.set(`${canonical}.note`, state('User data'));
+		await adapter.commitChildLessons([child(childId, 'Student')]);
+		expect(states.get(`${canonical}.note`)?.val).to.equal('User data');
+		const generated = readableChildBase(childId, 'Student');
+		objects.set(`${generated}.manual`, {
+			_id: `${generated}.manual`,
+			type: 'state',
+			common: { name: 'Manual' },
+			native: {},
+		});
+		states.set(`${generated}.manual`, state('Keep me'));
+		await adapter.commitChildLessons([child(childId, 'Renamed Student')]);
+		expect(states.get(`${generated}.manual`)?.val).to.equal('Keep me');
+		expect(states.get(`${canonical}.note`)?.val).to.equal('User data');
+		const currentPath = readableChildBase(childId, 'Renamed Student').slice('students.'.length);
+		states.set('students.pendingTimetablePaths', state(JSON.stringify({ [childId]: [childId] })));
+		await adapter.commitChildTimetables([
+			{
+				child: { id: childId, records: [] },
+				childPath: currentPath,
+				buckets: {
+					today: [],
+					tomorrow: [],
+					week: {
+						monday: [],
+						tuesday: [],
+						wednesday: [],
+						thursday: [],
+						friday: [],
+						saturday: [],
+						sunday: [],
+					},
+				},
+			},
+		]);
+		expect(states.get(`${canonical}.note`)?.val).to.equal('User data');
+	});
+
 	it('updates generated labels, preserves custom names, and removes stale channels after a complete result', async () => {
 		const { adapter, objects, states } = makeTestAdapter();
 		const activeChildId = 'a'.repeat(64);
@@ -2145,7 +2374,7 @@ describe('parent child lesson object synchronization', () => {
 		const activeChildBase = readableChildBase(activeChildId, 'Updated portal label');
 		const staleChildBase = `${childrenBase}.${staleChildId}`;
 		objects.set(legacyActiveChildBase, {
-			_id: activeChildBase,
+			_id: legacyActiveChildBase,
 			type: 'channel',
 			common: { name: 'Previous portal label' },
 			native: { portalChildDisplayName: 'Previous portal label' },
@@ -2154,27 +2383,27 @@ describe('parent child lesson object synchronization', () => {
 			_id: staleChildBase,
 			type: 'channel',
 			common: { name: 'Stale child' },
-			native: {},
+			native: { portalChildDisplayName: 'Stale child' },
 		});
 		const legacyRecordsBase = `${legacyActiveChildBase}.lessons.records`;
 		objects.set(legacyRecordsBase, {
 			_id: legacyRecordsBase,
 			type: 'channel',
 			common: { name: 'Legacy records' },
-			native: {},
+			native: { portalGeneratedChannel: true },
 		});
 		objects.set(`${legacyRecordsBase}.legacy`, {
 			_id: `${legacyRecordsBase}.legacy`,
 			type: 'state',
 			common: { name: 'Legacy record' },
-			native: {},
+			native: { portalGeneratedState: true },
 		});
 		const staleSectionBase = `${legacyActiveChildBase}.lessons.exams`;
 		objects.set(staleSectionBase, {
 			_id: staleSectionBase,
 			type: 'channel',
 			common: { name: 'Stale exams' },
-			native: {},
+			native: { portalGeneratedChannel: true },
 		});
 		states.set(`${activeChildBase}.lessons.sectionIds`, state(JSON.stringify(['exams'])));
 		states.set(`${childrenBase}.recordIds`, state(JSON.stringify([activeChildId, staleChildId])));
@@ -2411,7 +2640,15 @@ describe('parent child lesson object synchronization', () => {
 		const childId = 'a'.repeat(64);
 		const record = htmlLessonRecord('b', childId, [{ header: 'Subject', text: 'Mathematics' }]);
 		const recordId = createHash('sha256').update(record.id).digest('hex');
-		const lessonsBase = `${readableChildBase(childId, 'Student')}.lessons`;
+		const childBase = readableChildBase(childId, 'Student');
+		const lessonsBase = `${childBase}.lessons`;
+		objects.set(childBase, {
+			_id: childBase,
+			type: 'channel',
+			common: { name: 'Student' },
+			native: { portalChildDisplayName: 'Student' },
+		});
+		states.set('students.pathMapping', state(JSON.stringify({ [childId]: childBase.slice('students.'.length) })));
 		const legacyRecordBase = `${lessonsBase}.${recordId}`;
 		const legacyRecordsBase = `${lessonsBase}.records`;
 		objects.set(legacyRecordBase, {
@@ -2449,7 +2686,7 @@ describe('parent child lesson object synchronization', () => {
 		const readableBase = `${lessonsBase}.${readableRecordPath(states, lessonsBase, recordId)}`;
 		expect(objects.get(readableBase)?.common.name).to.equal('My customized lesson');
 		expect(objects.has(legacyRecordBase)).to.equal(false);
-		expect(objects.has(legacyRecordsBase)).to.equal(false);
+		expect(objects.has(legacyRecordsBase)).to.equal(true); // Unmarked legacy container/child are not provably owned.
 	});
 
 	it('exposes JSON scalars with their values and nested properties as JSON strings', async () => {
@@ -2652,7 +2889,7 @@ describe('parent child timetable object synchronization', () => {
 
 		expect(result).to.deep.equal({ success: true, degraded: false, status: 'complete' });
 		expect(objects.get(timetableBase)?.type).to.equal('channel');
-		expect(objects.has(`${timetableBase}.records`)).to.equal(false);
+		expect(objects.has(`${timetableBase}.records`)).to.equal(true); // Retain unmarked legacy container.
 		for (const stateId of ['status', 'count', 'lastUpdate', 'json', 'recordIds']) {
 			expect(states.has(`${timetableBase}.${stateId}`), `${stateId} state exists`).to.equal(true);
 		}
@@ -3004,7 +3241,7 @@ describe('parent child timetable object synchronization', () => {
 			_id: legacyLessonsBase,
 			type: 'channel',
 			common: { name: 'Lessons' },
-			native: {},
+			native: { portalGeneratedChannel: true },
 		});
 		states.set(`${legacyLessonsBase}.json`, state('[{"id":"old-lesson"}]'));
 		objects.set(legacyChildBase, {
@@ -3017,7 +3254,7 @@ describe('parent child timetable object synchronization', () => {
 			_id: legacyLesson,
 			type: 'channel',
 			common: { name: 'Existing confirmed lesson' },
-			native: {},
+			native: { portalRecordDisplayName: 'Existing confirmed lesson' },
 		});
 		states.set('students.recordIds', state(JSON.stringify([childId])));
 		states.set(`${legacyTimetableBase}.status`, state('complete'));
@@ -3330,5 +3567,89 @@ describe('parent child timetable object synchronization', () => {
 		expect(result.status).to.equal('invalid-response:unmatched-timetable-child');
 		expect(states.get('students.timetable.status')?.val).to.equal('invalid-response:unmatched-timetable-child');
 		expect(objects.has(unmatchedTimetableBase)).to.equal(false);
+	});
+});
+
+describe('account provenance and dynamic record ownership', () => {
+	const response: PortalResponse = {
+		status: 200,
+		classification: 'success',
+		contentType: 'application/json',
+		body: Buffer.from('{}'),
+	};
+	it('preserves same-account data and invalidates account-owned current values when login or configuration changes', async () => {
+		const { adapter, objects, states } = makeTestAdapter();
+		await adapter.createObjectTree();
+		await adapter.reconcileAccountIdentity('first-user');
+		const record = jsonRecord('private-record', {
+			recordType: 'profile',
+			label: 'Schule',
+			value: 'Private school',
+		});
+		await adapter.refreshResource(
+			'account',
+			() => Promise.resolve(response),
+			() => ({ status: 'complete', kind: 'account', records: [record], groups: [] }),
+		);
+		const id = `profile.${readableRecordPath(states, 'profile', createHash('sha256').update(record.id).digest('hex'))}.value`;
+		await adapter.extendObjectAsync(id, {
+			common: { name: 'My custom label', custom: { 'history.0': { enabled: true } } },
+		});
+		objects.set('profile.personal-note', {
+			_id: 'profile.personal-note',
+			type: 'state',
+			common: { name: 'My note', type: 'string', role: 'text', read: true, write: false, def: '' },
+			native: { unrelated: true },
+		});
+		states.set('profile.personal-note', state('My private note'));
+		await adapter.reconcileAccountIdentity('first-user');
+		expect(states.get(id)?.val).to.equal('Private school');
+		await adapter.reconcileAccountIdentity('second-user');
+		expect(states.get(id)?.val).to.equal(null);
+		expect(states.get('profile.json')?.val).to.equal('[]');
+		expect(objects.get(id)?.common.name).to.equal('My custom label');
+		expect(objects.get(id)?.common.custom).to.deep.equal({ 'history.0': { enabled: true } });
+		expect(states.get('profile.personal-note')?.val).to.equal('My private note');
+		expect(JSON.stringify(objects.get('info')?.native))
+			.not.to.include('first-user')
+			.and.not.to.include('second-user');
+		states.set('inbox.json', state('[{"message":"private"}]'));
+		adapter.config.credentialId = '';
+		await adapter.reconcileAccountIdentity();
+		expect(states.get('inbox.json')?.val).to.equal('[]');
+	});
+
+	it('reserves an unrelated case-variant channel and never updates or deletes its user state', async () => {
+		const { adapter, objects, states } = makeTestAdapter();
+		await adapter.createObjectTree();
+		const record = jsonRecord('school', { recordType: 'profile', label: 'Schule', value: 'First school' });
+		const sourceId = createHash('sha256').update(record.id).digest('hex');
+		const unrelated = 'profile.Field-School';
+		objects.set(unrelated, { _id: unrelated, type: 'channel', common: { name: 'Unrelated' }, native: {} });
+		objects.set(`${unrelated}.value`, {
+			_id: `${unrelated}.value`,
+			type: 'state',
+			common: { name: 'User data', write: true },
+			native: {},
+		});
+		states.set(`${unrelated}.value`, state('USER DATA'));
+		states.set('profile.recordPaths', state(JSON.stringify({ [sourceId]: ['field-school'] })));
+		states.set('profile.recordIds', state(JSON.stringify([sourceId])));
+		const refresh = (records: PortalRecord[]): ReturnType<TestAdapter['refreshResource']> =>
+			adapter.refreshResource(
+				'account',
+				() => Promise.resolve(response),
+				() => ({ status: 'complete', kind: 'account', records, groups: [] }),
+			);
+		expect((await refresh([record])).success).to.equal(true);
+		const path = readableRecordPath(states, 'profile', sourceId);
+		expect(path.toLowerCase()).not.to.equal('field-school');
+		const updated = jsonRecord('school', { recordType: 'profile', label: 'Schule', value: 'Second school' });
+		expect((await refresh([updated])).success).to.equal(true);
+		expect(readableRecordPath(states, 'profile', sourceId)).to.equal(path);
+		expect(states.get(`profile.${path}.value`)?.val).to.equal('Second school');
+		await refresh([]);
+		expect(states.get(`${unrelated}.value`)?.val).to.equal('USER DATA');
+		expect(objects.has(unrelated)).to.equal(true);
 	});
 });

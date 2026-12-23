@@ -742,6 +742,28 @@ describe('PortalSession', () => {
 			server.requests.filter(request => request.url.hostname === 'login.schulportal.hessen.de'),
 		).to.have.length(2);
 		expect(server.requests.filter(request => request.url.pathname === '/stundenplan.php')).to.have.length(2);
+		await rejects(session.get('/stundenplan.php'), { code: 'closed' });
+		expect(
+			server.requests.filter(request => request.url.hostname === 'login.schulportal.hessen.de'),
+		).to.have.length(2);
+	});
+
+	it('invalidates a session if reauthentication is rejected and makes no further login attempts', async () => {
+		const server = createFakePortal({ onRead: () => new Response(null, { status: 401 }) });
+		let logins = 0;
+		const session = makeSession((input, init) => {
+			if (
+				new URL(input instanceof Request ? input.url : input.toString()).hostname ===
+					'login.schulportal.hessen.de' &&
+				++logins === 2
+			) {
+				return Promise.resolve(new Response(null, { status: 403 }));
+			}
+			return server.fetchImpl(input, init);
+		});
+		await rejects(session.get('/stundenplan.php'), { code: 'authentication-failed' });
+		await rejects(session.get('/stundenplan.php'), { code: 'closed' });
+		expect(logins).to.equal(2);
 	});
 
 	it('treats a redirect to the login host as expiry and retries with a fresh session', async () => {

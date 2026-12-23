@@ -96,19 +96,23 @@ function normalizeSearchText(value: string): string {
  *
  * @param options Complete public directory options.
  * @param query Search text from the Admin form.
+ * @param selectedId Current school ID, retained even if not matched.
  * @returns At most 50 matching options, ranked by exact ID and then label prefix.
  */
-export function searchSchoolOptions(options: SchoolOption[], query: unknown): SchoolOption[] {
+export function searchSchoolOptions(options: SchoolOption[], query: unknown, selectedId?: unknown): SchoolOption[] {
+	const id = schoolId(selectedId);
+	const selected = id ? (options.find(option => option.value === id) ?? { value: id, label: id }) : undefined;
+	const fallback = selected ? [selected] : [];
 	if (typeof query !== 'string' || query.length > MAX_SEARCH_LENGTH) {
-		return [];
+		return fallback;
 	}
 	const normalizedQuery = normalizeSearchText(query);
 	if (normalizedQuery.length < MIN_SEARCH_LENGTH) {
-		return [];
+		return fallback;
 	}
 
 	const terms = normalizedQuery.split(/\s+/);
-	return options
+	const matches = options
 		.map((option, index) => {
 			const label = normalizeSearchText(option.label);
 			if (!terms.every(term => label.includes(term))) {
@@ -121,6 +125,9 @@ export function searchSchoolOptions(options: SchoolOption[], query: unknown): Sc
 		.sort((left, right) => right.score - left.score || left.index - right.index)
 		.slice(0, MAX_SEARCH_RESULTS)
 		.map(item => item.option);
+	return selected && !matches.some(option => option.value === selected.value)
+		? [selected, ...matches.slice(0, MAX_SEARCH_RESULTS - 1)]
+		: matches;
 }
 
 async function readBoundedBody(response: Response): Promise<Uint8Array> {
@@ -166,21 +173,28 @@ async function readBoundedBody(response: Response): Promise<Uint8Array> {
  * Fetch the school directory from the fixed first-party public endpoint.
  *
  * @param fetchImpl Fetch implementation, injectable for tests.
+ * @param signal Optional lifecycle cancellation signal.
  * @returns Searchable school options.
  */
-export async function fetchSchoolOptions(fetchImpl: typeof fetch = fetch): Promise<SchoolOption[]> {
+export async function fetchSchoolOptions(
+	fetchImpl: typeof fetch = fetch,
+	signal?: AbortSignal,
+): Promise<SchoolOption[]> {
 	try {
 		const response = await fetchImpl(SCHOOL_DIRECTORY_URL, {
 			method: 'GET',
 			headers: { accept: 'application/json' },
 			redirect: 'error',
-			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+			signal: signal
+				? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
+				: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		});
 		if (!response.ok) {
 			await response.body?.cancel();
 			throw new SchoolDirectoryError();
 		}
 		const payload: unknown = JSON.parse(Buffer.from(await readBoundedBody(response)).toString('utf8'));
+		signal?.throwIfAborted();
 		return parseSchoolDirectory(payload);
 	} catch (error) {
 		if (error instanceof SchoolDirectoryError) {
