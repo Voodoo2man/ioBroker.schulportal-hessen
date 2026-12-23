@@ -60,7 +60,7 @@ On compatible ioBroker Admin versions, the adapter provides `loginRejected` (rep
 	Placeholder for the next version (at the beginning of the line):
 	### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 0.3.0 (2026-12-23)
 
 - (Voodoo2man) Hardened authentication, account isolation, and generated state ownership; preserved school selection and improved shutdown handling.
 - (Voodoo2man) Added Admin system-health reporting for sustained configuration or authentication failures and updated compatible dependencies.
@@ -68,10 +68,6 @@ On compatible ioBroker Admin versions, the adapter provides `loginRejected` (rep
 ### 0.2.1 (2026-11-29)
 
 - (Voodoo2man) Kept today's and tomorrow's substitutions in their relative channels without duplicate date-named channels.
-
-### 0.2.0 (2026-11-26)
-
-- (Voodoo2man) Added earliest lesson start and latest lesson end states to timetable day channels.
 
 ## License
 

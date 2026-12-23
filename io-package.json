@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "schulportal-hessen",
-    "version": "0.2.1",
+    "version": "0.3.0",
     "news": {
+      "0.3.0": {
+        "en": "Hardened authentication, account isolation, and generated state ownership; preserved school selection and improved shutdown handling.\nAdded Admin system-health reporting for sustained configuration or authentication failures and updated compatible dependencies.",
+        "de": "Authentifizierung, Kontentrennung und Zuordnung erzeugter Datenpunkte abgesichert; Schulauswahl beibehalten und Beenden verbessert.\nAdmin-Systemzustandsmeldungen für anhaltende Konfigurations- oder Authentifizierungsfehler hinzugefügt und kompatible Abhängigkeiten aktualisiert.",
+        "ru": "Усилена аутентификация, изоляция учётных записей и контроль принадлежности создаваемых объектов данных; сохранён выбор школы и улучшено завершение работы.\nДобавлены сообщения о состоянии системы Admin при длительных ошибках конфигурации или аутентификации; обновлены совместимые зависимости.",
+        "pt": "Autenticação, isolamento de contas e controlo da propriedade dos estados gerados reforçados; seleção da escola preservada e encerramento melhorado.\nAdicionados avisos de saúde do sistema no Admin para falhas persistentes de configuração ou autenticação e atualizadas dependências compatíveis.",
+        "nl": "Authenticatie, accountisolatie en eigenaarschap van aangemaakte datapunten aangescherpt; schoolkeuze behouden en afsluiten verbeterd.\nAdmin-systeemstatusmeldingen toegevoegd voor aanhoudende configuratie- of authenticatiefouten en compatibele afhankelijkheden bijgewerkt.",
+        "fr": "Authentification, isolation des comptes et attribution des points de données générés renforcées ; choix de l’école conservé et arrêt amélioré.\nAjout de signalements de santé du système Admin pour les erreurs persistantes de configuration ou d’authentification ; dépendances compatibles mises à jour.",
+        "it": "Autenticazione, isolamento degli account e titolarità dei punti dati generati rafforzati; scelta della scuola mantenuta e arresto migliorato.\nAggiunte segnalazioni sullo stato del sistema Admin per errori persistenti di configurazione o autenticazione e aggiornate le dipendenze compatibili.",
+        "es": "Se reforzaron la autenticación, el aislamiento de cuentas y la asignación de los puntos de datos generados; se mantuvo la selección de escuela y se mejoró el cierre.\nSe añadieron avisos de salud del sistema Admin para errores persistentes de configuración o autenticación y se actualizaron las dependencias compatibles.",
+        "pl": "Wzmocniono uwierzytelnianie, izolację kont i kontrolę własności tworzonych punktów danych; zachowano wybór szkoły i usprawniono zamykanie.\nDodano komunikaty o stanie systemu Admin przy trwałych błędach konfiguracji lub uwierzytelniania oraz zaktualizowano zgodne zależności.",
+        "uk": "Посилено автентифікацію, ізоляцію облікових записів та контроль належності створених точок даних; збережено вибір школи й покращено завершення роботи.\nДодано повідомлення про стан системи Admin у разі тривалих помилок конфігурації чи автентифікації та оновлено сумісні залежності.",
+        "zh-cn": "加强了身份验证、账户隔离和生成的数据点归属管理；保留学校选择并改进退出处理。\n针对持续的配置或身份验证错误增加了 Admin 系统健康报告，并更新了兼容的依赖项。"
+      },
       "0.2.1": {
         "en": "Kept today's and tomorrow's substitutions in their relative channels without duplicate date-named channels.",
         "de": "Ordnete die Vertretungen für heute und morgen den Kanälen today und tomorrow zu und vermied zusätzliche Datums-Kanäle.",
@@ -119,7 +132,10 @@
     "type": "misc-data",
     "compact": true,
     "messagebox": true,
-    "supportedMessages": { "custom": true, "health": true },
+    "supportedMessages": {
+      "custom": true,
+      "health": true
+    },
     "connectionType": "cloud",
     "dataSource": "poll",
     "adminUI": {

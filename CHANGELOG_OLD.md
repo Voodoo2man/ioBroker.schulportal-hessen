@@ -1,4 +1,8 @@
 # Older changelog entries
+## 0.2.0 (2026-11-26)
+
+- (Voodoo2man) Added earliest lesson start and latest lesson end states to timetable day channels.
+
 ## 0.1.1 (2026-11-24)
 
 - (Voodoo2man) Archived older release notes and raised the Dependabot limit to 15 open pull requests per ecosystem.
