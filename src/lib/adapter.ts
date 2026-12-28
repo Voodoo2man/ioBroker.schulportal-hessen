@@ -1279,7 +1279,8 @@ export class SchulportalHessenAdapter extends utils.Adapter {
 			throw new Error('Missing account provenance object');
 		}
 		const previous = object.native.portalAccountProvenance as
-			{ salt?: string; config?: string; login?: string } | undefined;
+			| { salt?: string; config?: string; login?: string }
+			| undefined;
 		const salt =
 			typeof previous?.salt === 'string' && /^[a-f0-9]{64}$/u.test(previous.salt)
 				? previous.salt

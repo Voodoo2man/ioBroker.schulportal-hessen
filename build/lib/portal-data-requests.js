@@ -23,10 +23,10 @@ __export(portal_data_requests_exports, {
 module.exports = __toCommonJS(portal_data_requests_exports);
 var import_node_crypto = require("node:crypto");
 var import_portal_parser = require("./portal-parser");
-function createPortalResourceRequests(reader, dateWindow, now = Date.now()) {
+function createPortalResourceRequests(reader, dateWindow, now = Date.now(), parseSubstitutionResource = import_portal_parser.parsePortalResource) {
   return [
     { id: "account", read: () => reader.get("/benutzerverwaltung.php?a=userData") },
-    { id: "substitutions", read: () => readSubstitutions(reader) },
+    { id: "substitutions", read: () => readSubstitutions(reader, parseSubstitutionResource) },
     {
       id: "calendar",
       read: () => reader.postRead({
@@ -827,17 +827,17 @@ async function readSchoolCalendar(reader, year) {
   }
   return reader.get(`/kalender.php?a=export&export=ical&year=${year}`);
 }
-async function readSubstitutions(reader) {
+async function readSubstitutions(reader, parseSubstitutionResource) {
   const dateList = await reader.get("/vertretungsplan.php");
   if (dateList.classification !== "success") {
     return dateList.classification === "unknown" ? { ...dateList, diagnosticCode: "substitution-date-list-response-unknown" } : dateList;
   }
   const listingBody = Buffer.from(dateList.body).toString("utf8");
-  const parsedListing = (0, import_portal_parser.parsePortalResource)("substitutions", listingBody, dateList.contentType ?? void 0);
+  const parsedListing = parseSubstitutionResource("substitutions", listingBody, dateList.contentType ?? void 0);
   if (parsedListing.status === "complete") {
     return dateList;
   }
-  const parsedDates = (0, import_portal_parser.parsePortalResource)("substitution-dates", listingBody, dateList.contentType ?? void 0);
+  const parsedDates = parseSubstitutionResource("substitution-dates", listingBody, dateList.contentType ?? void 0);
   if (parsedDates.status !== "complete") {
     return dateList;
   }
@@ -859,7 +859,7 @@ async function readSubstitutions(reader) {
     if (response.classification !== "success") {
       return response.classification === "unknown" ? { ...response, diagnosticCode: "substitution-day-response-unknown" } : response;
     }
-    const parsedDay = (0, import_portal_parser.parsePortalResource)(
+    const parsedDay = parseSubstitutionResource(
       "substitutions",
       Buffer.from(response.body).toString("utf8"),
       response.contentType ?? void 0

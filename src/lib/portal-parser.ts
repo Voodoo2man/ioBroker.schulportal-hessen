@@ -775,7 +775,15 @@ export function canonicalCalendarDateField(key: string): 'start' | 'end' | null 
 }
 
 type SchoolCalendarField =
-	'start' | 'end' | 'all_day' | 'summary' | 'description' | 'location' | 'category' | 'responsible' | 'uid';
+	| 'start'
+	| 'end'
+	| 'all_day'
+	| 'summary'
+	| 'description'
+	| 'location'
+	| 'category'
+	| 'responsible'
+	| 'uid';
 
 const SCHOOL_CALENDAR_HEADER_ALIASES: Readonly<Record<SchoolCalendarField, readonly string[]>> = {
 	start: ['start', 'begin', 'beginning', 'startdate', 'startdatetime', 'anfang', 'from'],

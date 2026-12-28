@@ -61,15 +61,17 @@ export interface PortalResourceRequest {
  * @param reader Isolated reader for one account.
  * @param dateWindow Dates formatted in the portal's expected forms.
  * @param now Current timestamp used for the lessons cache-buster.
+ * @param parseSubstitutionResource Parser for substitution responses, defaults to the production parser.
  */
 export function createPortalResourceRequests(
 	reader: PortalReader,
 	dateWindow: PortalDateWindow,
 	now = Date.now(),
+	parseSubstitutionResource: typeof parsePortalResource = parsePortalResource,
 ): PortalResourceRequest[] {
 	return [
 		{ id: 'account', read: () => reader.get('/benutzerverwaltung.php?a=userData') },
-		{ id: 'substitutions', read: () => readSubstitutions(reader) },
+		{ id: 'substitutions', read: () => readSubstitutions(reader, parseSubstitutionResource) },
 		{
 			id: 'calendar',
 			read: () =>
@@ -1052,7 +1054,10 @@ async function readSchoolCalendar(reader: PortalReader, year: number): Promise<P
 	return reader.get(`/kalender.php?a=export&export=ical&year=${year}`);
 }
 
-async function readSubstitutions(reader: PortalReader): Promise<PortalResponse> {
+async function readSubstitutions(
+	reader: PortalReader,
+	parseSubstitutionResource: typeof parsePortalResource,
+): Promise<PortalResponse> {
 	const dateList = await reader.get('/vertretungsplan.php');
 	if (dateList.classification !== 'success') {
 		return dateList.classification === 'unknown'
@@ -1061,12 +1066,12 @@ async function readSubstitutions(reader: PortalReader): Promise<PortalResponse> 
 	}
 
 	const listingBody = Buffer.from(dateList.body).toString('utf8');
-	const parsedListing = parsePortalResource('substitutions', listingBody, dateList.contentType ?? undefined);
+	const parsedListing = parseSubstitutionResource('substitutions', listingBody, dateList.contentType ?? undefined);
 	if (parsedListing.status === 'complete') {
 		return dateList;
 	}
 
-	const parsedDates = parsePortalResource('substitution-dates', listingBody, dateList.contentType ?? undefined);
+	const parsedDates = parseSubstitutionResource('substitution-dates', listingBody, dateList.contentType ?? undefined);
 	if (parsedDates.status !== 'complete') {
 		return dateList;
 	}
@@ -1096,7 +1101,7 @@ async function readSubstitutions(reader: PortalReader): Promise<PortalResponse> 
 				? { ...response, diagnosticCode: 'substitution-day-response-unknown' }
 				: response;
 		}
-		const parsedDay = parsePortalResource(
+		const parsedDay = parseSubstitutionResource(
 			'substitutions',
 			Buffer.from(response.body).toString('utf8'),
 			response.contentType ?? undefined,
