@@ -84,7 +84,13 @@ export interface PortalResponse {
 }
 
 export type PortalResponsePrefixClassification =
-	'json-object-with-rows' | 'json-object' | 'json-array' | 'html' | 'plain-text' | 'unknown' | 'not-inspected';
+	| 'json-object-with-rows'
+	| 'json-object'
+	| 'json-array'
+	| 'html'
+	| 'plain-text'
+	| 'unknown'
+	| 'not-inspected';
 
 /** Bounded metadata for a response that exceeded its configured byte limit. */
 export interface PortalResponseSizeDiagnostic {
@@ -157,7 +163,10 @@ export interface MessageDetailReadRequest {
 }
 
 export type PortalReadFormRequest =
-	CalendarEventsReadRequest | SubstitutionDayReadRequest | MessageHeadersReadRequest | MessageDetailReadRequest;
+	| CalendarEventsReadRequest
+	| SubstitutionDayReadRequest
+	| MessageHeadersReadRequest
+	| MessageDetailReadRequest;
 
 export type PortalSessionErrorCode =
 	| 'invalid-config'
