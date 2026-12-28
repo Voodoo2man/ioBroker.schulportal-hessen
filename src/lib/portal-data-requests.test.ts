@@ -1,25 +1,10 @@
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
 import { expect } from 'chai';
 import type { PortalResponse, PortalReadFormRequest } from './portal-session';
 import { createPortalResourceRequests } from './portal-data-requests';
 import type { PortalReader } from './portal-data-requests';
 import { getPortalDateWindow } from './portal-dates';
 import { MAX_SUBSTITUTION_DATES, parsePortalResource } from './portal-parser';
-
-const parserModule = createRequire(__filename)('./portal-parser') as {
-	parsePortalResource: typeof parsePortalResource;
-};
-
-async function withPortalParserStub(parse: typeof parsePortalResource, run: () => Promise<void>): Promise<void> {
-	const original = parserModule.parsePortalResource;
-	parserModule.parsePortalResource = parse;
-	try {
-		await run();
-	} finally {
-		parserModule.parsePortalResource = original;
-	}
-}
 
 function substitutionDateListing(count: number): string {
 	return Array.from({ length: count }, (_, index) => {
@@ -577,7 +562,7 @@ describe('createPortalResourceRequests', () => {
 	});
 
 	it('reports invalid substitution date-list records without exposing record values', async () => {
-		const originalParse = parserModule.parsePortalResource;
+		const originalParse = parsePortalResource;
 		const invalidDateRecord = {
 			format: 'html',
 			id: 'invalid-date-record',
@@ -604,22 +589,22 @@ describe('createPortalResourceRequests', () => {
 			return originalParse(kind, body, contentType);
 		};
 
-		await withPortalParserStub(parse, async () => {
-			const reader: PortalReader = {
-				get: () => Promise.resolve(success('text/html', 'listing')),
-				postRead: () => Promise.resolve(success('application/json', '[]')),
-			};
-			const substitutions = createPortalResourceRequests(
-				reader,
-				getPortalDateWindow(new Date('2026-05-06T12:00:00Z')),
-			).find(request => request.id === 'substitutions');
+		const reader: PortalReader = {
+			get: () => Promise.resolve(success('text/html', 'listing')),
+			postRead: () => Promise.resolve(success('application/json', '[]')),
+		};
+		const substitutions = createPortalResourceRequests(
+			reader,
+			getPortalDateWindow(new Date('2026-05-06T12:00:00Z')),
+			undefined,
+			parse,
+		).find(request => request.id === 'substitutions');
 
-			const response = await substitutions?.read();
+		const response = await substitutions?.read();
 
-			expect(response?.classification).to.equal('unknown');
-			expect(response?.diagnosticCode).to.equal('substitution-date-list-invalid');
-			expect(response?.body).to.deep.equal(new Uint8Array());
-		});
+		expect(response?.classification).to.equal('unknown');
+		expect(response?.diagnosticCode).to.equal('substitution-date-list-invalid');
+		expect(response?.body).to.deep.equal(new Uint8Array());
 	});
 
 	it('reports when the advertised substitution date count exceeds its limit', async () => {
@@ -644,7 +629,7 @@ describe('createPortalResourceRequests', () => {
 	});
 
 	it('reports incomplete substitution-day responses without exposing response content', async () => {
-		const originalParse = parserModule.parsePortalResource;
+		const originalParse = parsePortalResource;
 		const parsedDates = {
 			status: 'complete',
 			kind: 'substitution-dates',
@@ -660,28 +645,26 @@ describe('createPortalResourceRequests', () => {
 			}
 			return originalParse(kind, body, contentType);
 		};
-		await withPortalParserStub(parse, async () => {
-			const reader: PortalReader = {
-				get: () => Promise.resolve(success('text/html', 'listing')),
-				postRead: () => Promise.resolve(success('application/json', '[]')),
-			};
-			const substitutions = createPortalResourceRequests(
-				reader,
-				getPortalDateWindow(new Date('2026-05-06T12:00:00Z')),
-			).find(request => request.id === 'substitutions');
+		const reader: PortalReader = {
+			get: () => Promise.resolve(success('text/html', 'listing')),
+			postRead: () => Promise.resolve(success('application/json', '[]')),
+		};
+		const substitutions = createPortalResourceRequests(
+			reader,
+			getPortalDateWindow(new Date('2026-05-06T12:00:00Z')),
+			undefined,
+			parse,
+		).find(request => request.id === 'substitutions');
 
-			const response = await substitutions?.read();
+		const response = await substitutions?.read();
 
-			expect(response?.classification).to.equal('unknown');
-			expect(response?.diagnosticCode).to.equal(
-				'substitution-day-response-unavailable-unsupported-html-structure',
-			);
-			expect(response?.body).to.deep.equal(new Uint8Array());
-		});
+		expect(response?.classification).to.equal('unknown');
+		expect(response?.diagnosticCode).to.equal('substitution-day-response-unavailable-unsupported-html-structure');
+		expect(response?.body).to.deep.equal(new Uint8Array());
 	});
 
 	it('reports an unexpected substitution-day record format', async () => {
-		const originalParse = parserModule.parsePortalResource;
+		const originalParse = parsePortalResource;
 		const parsedDates = {
 			status: 'complete',
 			kind: 'substitution-dates',
@@ -712,21 +695,21 @@ describe('createPortalResourceRequests', () => {
 			}
 			return originalParse(kind, body, contentType);
 		};
-		await withPortalParserStub(parse, async () => {
-			const reader: PortalReader = {
-				get: () => Promise.resolve(success('text/html', 'listing')),
-				postRead: () => Promise.resolve(success('application/json', 'day')),
-			};
-			const substitutions = createPortalResourceRequests(
-				reader,
-				getPortalDateWindow(new Date('2026-05-06T12:00:00Z')),
-			).find(request => request.id === 'substitutions');
+		const reader: PortalReader = {
+			get: () => Promise.resolve(success('text/html', 'listing')),
+			postRead: () => Promise.resolve(success('application/json', 'day')),
+		};
+		const substitutions = createPortalResourceRequests(
+			reader,
+			getPortalDateWindow(new Date('2026-05-06T12:00:00Z')),
+			undefined,
+			parse,
+		).find(request => request.id === 'substitutions');
 
-			const response = await substitutions?.read();
+		const response = await substitutions?.read();
 
-			expect(response?.classification).to.equal('unknown');
-			expect(response?.diagnosticCode).to.equal('substitution-day-record-format-invalid');
-		});
+		expect(response?.classification).to.equal('unknown');
+		expect(response?.diagnosticCode).to.equal('substitution-day-record-format-invalid');
 	});
 
 	it('reports when the aggregated substitution data exceeds its limit', async () => {

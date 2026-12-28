@@ -60,6 +60,10 @@ On compatible ioBroker Admin versions, the adapter provides `loginRejected` (rep
 	Placeholder for the next version (at the beginning of the line):
 	### **WORK IN PROGRESS**
 -->
+### **WORK IN PROGRESS**
+
+- (@Voodoo2man) Migrated development tooling to the shared ioBroker Oxlint/Oxfmt configuration and TypeScript 7.1.
+
 ### 0.3.0 (2026-12-23)
 
 - (Voodoo2man) Hardened authentication, account isolation, and generated state ownership; preserved school selection and improved shutdown handling.
