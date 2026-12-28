@@ -66,12 +66,12 @@ On compatible ioBroker Admin versions, the adapter provides `loginRejected` (rep
 
 ### 0.3.0 (2026-12-23)
 
-- (Voodoo2man) Hardened authentication, account isolation, and generated state ownership; preserved school selection and improved shutdown handling.
-- (Voodoo2man) Added Admin system-health reporting for sustained configuration or authentication failures and updated compatible dependencies.
+- (@Voodoo2man) Hardened authentication, account isolation, and generated state ownership; preserved school selection and improved shutdown handling.
+- (@Voodoo2man) Added Admin system-health reporting for sustained configuration or authentication failures and updated compatible dependencies.
 
 ### 0.2.1 (2026-11-29)
 
-- (Voodoo2man) Kept today's and tomorrow's substitutions in their relative channels without duplicate date-named channels.
+- (@Voodoo2man) Kept today's and tomorrow's substitutions in their relative channels without duplicate date-named channels.
 
 ## License
 
