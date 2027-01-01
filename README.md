@@ -77,4 +77,4 @@ On compatible ioBroker Admin versions, the adapter provides `loginRejected` (rep
 
 [MIT License](LICENSE)
 
-Copyright (c) 2026 Voodoo2man <Voodoo2man@outlook.de>
+Copyright (c) 2026-2027 Voodoo2man <Voodoo2man@outlook.de>
